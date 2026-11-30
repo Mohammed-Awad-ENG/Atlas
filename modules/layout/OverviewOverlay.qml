@@ -187,6 +187,12 @@ Scope {
         // and stopping it halfway would leave the cursor warped into the app.
     }
 
+    function cursorVisibilityCommand(visible: bool): string {
+        if (Hypr.usingLua)
+            return "hyprctl eval 'hl.config({ cursor = { invisible = " + visible + " } })' >/dev/null 2>&1";
+        return "hyprctl keyword cursor:invisible " + visible + " >/dev/null 2>&1";
+    }
+
     function injectionCommand(): string {
         // Prefer wlrctl from PATH, then the per-user install location.
         const resolve = 'W="$(command -v wlrctl 2>/dev/null || echo "$HOME/.local/bin/wlrctl")"; ';
@@ -197,7 +203,11 @@ Scope {
         const back = '"$W" pointer move ' + (-injectDx) + ' ' + (-injectDy);
         // Hide the hardware cursor for the few milliseconds it spends at the
         // mapped app coordinate, then always restore it (even on error).
-        return 'trap "hyprctl keyword cursor:invisible false >/dev/null 2>&1" EXIT; ' + 'hyprctl keyword cursor:invisible true >/dev/null 2>&1; ' + resolve + forward + 'sleep 0.005; ' + action + 'sleep 0.005; ' + back;
+        // With the Lua config the runtime keyword is rejected, so set the
+        // config through hl.config instead.
+        const hide = cursorVisibilityCommand(true) + '; ';
+        const show = cursorVisibilityCommand(false);
+        return 'trap "' + show + '" EXIT; ' + hide + resolve + forward + 'sleep 0.005; ' + action + 'sleep 0.005; ' + back;
     }
 
     function activeCellIndex(): int {
