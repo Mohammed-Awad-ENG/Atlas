@@ -561,6 +561,160 @@ function boundingBox(coords) {
 }
 
 /**
+ * Pick the app slots shown in the 2x2 overview.
+ *
+ * The active slot is always included (its distance is zero); the remaining
+ * cells are filled with the nearest occupied slots by Manhattan distance.
+ * The result is ordered top-to-bottom, left-to-right so the grid stays stable
+ * and predictable while focus moves between the visible apps.
+ *
+ * A Float Place is ONE slot here, regardless of how many windows it holds.
+ */
+function selectOverviewSlots(slotWindows, activePos, maxSlots) {
+    var keys = [];
+    for (var key in slotWindows) keys.push(key);
+    if (keys.length === 0) return [];
+
+    function posOf(k) {
+        var parts = k.split(",");
+        return { x: parseInt(parts[0], 10), y: parseInt(parts[1], 10) };
+    }
+
+    var ax = activePos ? activePos.x : 0;
+    var ay = activePos ? activePos.y : 0;
+    var limit = maxSlots || 4;
+
+    keys.sort(function(a, b) {
+        var pa = posOf(a);
+        var pb = posOf(b);
+        var da = Math.abs(pa.x - ax) + Math.abs(pa.y - ay);
+        var db = Math.abs(pb.x - ax) + Math.abs(pb.y - ay);
+        if (da !== db) return da - db;
+        if (pa.y !== pb.y) return pa.y - pb.y;
+        return pa.x - pb.x;
+    });
+
+    var picked = keys.slice(0, limit);
+
+    // Grid order: top row first, then left-to-right.
+    picked.sort(function(a, b) {
+        var pa = posOf(a);
+        var pb = posOf(b);
+        if (pa.y !== pb.y) return pa.y - pb.y;
+        return pa.x - pb.x;
+    });
+    return picked;
+}
+
+/**
+ * Build the 2x2 overview plan for a set of slot groups.
+ *
+ * The plan describes what the visual overlay should draw: up to four app
+ * slots in a 2x2 grid, each cell keeping the monitor aspect ratio. The
+ * `windows` inside a cell are slot-local preview rectangles. A Float Place is
+ * split with the same dwindle rules as the live canvas, but scaled to the
+ * preview cell, so the whole Float Place still counts as one app.
+ */
+function buildOverviewPlan(slotWindows, activePos, monitor, gaps) {
+    var g = (gaps !== undefined) ? gaps : 10;
+    var mw = (monitor && monitor.lastIpcObject && monitor.lastIpcObject.width) ? monitor.lastIpcObject.width : 1920;
+    var mh = (monitor && monitor.lastIpcObject && monitor.lastIpcObject.height) ? monitor.lastIpcObject.height : 1080;
+
+    var barWidth = 82;
+    var margin = 12;
+    var screenX = barWidth + margin;
+    var screenY = margin;
+    var screenW = mw - barWidth - margin * 2;
+    var screenH = mh - margin * 2;
+
+    var cols = 2;
+    var rows = 2;
+    var availW = screenW - g * (cols - 1);
+    var availH = screenH - g * (rows - 1);
+    var monitorAspect = mw / mh;
+
+    var cellW = Math.floor(availW / cols);
+    var cellH = Math.floor(cellW / monitorAspect);
+    if (cellH * rows > availH) {
+        cellH = Math.floor(availH / rows);
+        cellW = Math.floor(cellH * monitorAspect);
+    }
+    cellW = Math.max(320, cellW);
+    cellH = Math.max(200, cellH);
+
+    var pageW = cellW * cols + g * (cols - 1);
+    var pageH = cellH * rows + g * (rows - 1);
+    var baseX = screenX + (screenW - pageW) / 2;
+    var baseY = screenY + (screenH - pageH) / 2;
+
+    var selected = selectOverviewSlots(slotWindows, activePos, cols * rows);
+    var cells = [];
+    for (var i = 0; i < selected.length; i++) {
+        var key = selected[i];
+        var addrs = slotWindows[key];
+        var parts = key.split(",");
+        var gx = parseInt(parts[0], 10);
+        var gy = parseInt(parts[1], 10);
+        var col = i % cols;
+        var row = Math.floor(i / cols);
+        var windows;
+        if (addrs.length > 1) {
+            windows = computeDwindleRects(addrs, 0, 0, cellW, cellH, g, gx, gy);
+        } else {
+            windows = [{
+                address: addrs[0],
+                x: 0,
+                y: 0,
+                width: cellW,
+                height: cellH,
+                gx: gx,
+                gy: gy
+            }];
+        }
+        cells.push({
+            key: key,
+            gx: gx,
+            gy: gy,
+            col: col,
+            row: row,
+            addresses: addrs.slice(),
+            windows: windows
+        });
+    }
+
+    return {
+        cols: cols,
+        rows: rows,
+        gap: g,
+        cellW: cellW,
+        cellH: cellH,
+        baseX: baseX,
+        baseY: baseY,
+        screenX: screenX,
+        screenY: screenY,
+        screenW: screenW,
+        screenH: screenH,
+        cells: cells
+    };
+}
+
+/**
+ * Convenience wrapper for the overlay: group the live canvas coordinates into
+ * app slots and build the preview plan for the focused monitor.
+ */
+function overviewPlan(coords, activeAddr, monitor, gaps) {
+    var slotWindows = {};
+    var activePos = (coords && activeAddr && coords[activeAddr]) ? coords[activeAddr] : { x: 0, y: 0 };
+    for (var addr in coords) {
+        var p = coords[addr];
+        var key = p.x + "," + p.y;
+        if (!slotWindows[key]) slotWindows[key] = [];
+        slotWindows[key].push(addr);
+    }
+    return buildOverviewPlan(slotWindows, activePos, monitor, gaps);
+}
+
+/**
  * Compute dwindle / BSP auto-tiling rectangles for multiple windows inside a single slot box.
  * Matches Hyprland's native dwindle auto-tiling ("like Float (Native)").
  */
@@ -712,17 +866,12 @@ function computeScreenRects(mode, monitor, coords, activeAddr, settings, gaps) {
         }
     } else {
         // Custom 2D Spatial Canvas
-        // Windows size preset: cluster/half mode (880x500) so neighbors are partially or fully visible
-        var isFull = (settings && settings.customPreset === "full");
-        var winW = isFull ? screenW : Math.max(400, Math.round(screenW * 0.5) - g);
-        var winH = isFull ? screenH : Math.max(260, Math.round(screenH * 0.5) - g);
+        var preset = (settings && settings.customPreset) ? settings.customPreset : "full";
+        var isOverview = (preset === "overview" || preset === "grid" || preset === "2x2" || preset === "quad");
         var floatSlots = (settings && settings.floatSlots) ? settings.floatSlots : {};
 
-        // Center the active window on screen
-        var centerX = screenX + (screenW - winW) / 2;
-        var centerY = screenY + (screenH - winH) / 2;
-
-        // Group windows by coordinate slot
+        // Group windows by coordinate slot first. A slot is one "app" in the
+        // overview, even when it is a Float Place holding several windows.
         var slotWindows = {};
         for (var addr in coords) {
             var p = coords[addr];
@@ -731,22 +880,62 @@ function computeScreenRects(mode, monitor, coords, activeAddr, settings, gaps) {
             slotWindows[key].push(addr);
         }
 
+        var winW, winH;
+        var baseX, baseY;
+        var overviewCell = null;
+        var parkIndex = 0;
+
+        if (isOverview) {
+            // The live windows stay at 100% size. A Quickshell overlay draws
+            // scaled live previews of the selected slots, so apps keep their
+            // normal full-size layout instead of reflowing like small windows.
+            var plan = buildOverviewPlan(slotWindows, activePos, monitor, g);
+            overviewCell = {};
+            for (var ci = 0; ci < plan.cells.length; ci++) {
+                overviewCell[plan.cells[ci].key] = plan.cells[ci];
+            }
+            winW = screenW;
+            winH = screenH;
+        } else {
+            // Cluster (50%) and Focused (100%) keep the active window centered.
+            var isFull = (preset === "full");
+            winW = isFull ? screenW : Math.max(400, Math.round(screenW * 0.5) - g);
+            winH = isFull ? screenH : Math.max(260, Math.round(screenH * 0.5) - g);
+            baseX = screenX + (screenW - winW) / 2;
+            baseY = screenY + (screenH - winH) / 2;
+        }
+
         for (var sKey in slotWindows) {
             var addrsInSlot = slotWindows[sKey];
             var parts = sKey.split(",");
             var sx = parseInt(parts[0], 10);
             var sy = parseInt(parts[1], 10);
 
-            var diffX = sx - activePos.x;
-            var diffY = sy - activePos.y;
-
-            var slotBoxX = centerX + diffX * (winW + g);
-            var slotBoxY = centerY + diffY * (winH + g);
+            var slotBoxX, slotBoxY;
+            if (isOverview) {
+                var cell = overviewCell[sKey];
+                if (cell) {
+                    // All selected apps sit full-size at the same point; the
+                    // overlay presents them as a 2x2 zoomed-out grid.
+                    slotBoxX = screenX;
+                    slotBoxY = screenY;
+                } else {
+                    // Apps outside the four-cell overview wait below the
+                    // viewport so they never overlap the visible grid.
+                    slotBoxX = screenX;
+                    slotBoxY = screenY + screenH + 100 + parkIndex * (winH + g);
+                    parkIndex++;
+                }
+            } else {
+                slotBoxX = baseX + (sx - activePos.x) * (winW + g);
+                slotBoxY = baseY + (sy - activePos.y) * (winH + g);
+            }
 
             var isFloatSlot = (addrsInSlot.length > 1) || !!floatSlots[sKey];
 
             if (isFloatSlot && addrsInSlot.length > 1) {
-                // Multi-app Float Place: layout windows using native dwindle auto-tiling
+                // Multi-app Float Place: layout windows using native dwindle auto-tiling.
+                // It still occupies exactly one cell of the overview.
                 var dwindleRects = computeDwindleRects(addrsInSlot, slotBoxX, slotBoxY, winW, winH, g, sx, sy);
                 rects = rects.concat(dwindleRects);
             } else {

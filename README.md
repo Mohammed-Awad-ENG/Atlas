@@ -98,9 +98,22 @@ An infinite 2D canvas where applications branch out directionally:
           [ Discord ] (0, 1)
 ```
 
-- **Two Sizing Viewports** (<kbd>SUPER</kbd> + <kbd>F</kbd>):
-  - **Cluster View (50% Width)**: Active window occupies 50% width; adjacent left and right neighbors peek into view from the monitor edges.
-  - **100% Focused View**: The active window (or multi-app Float Place) expands to fill 100% of the screen within system gaps and status bar.
+- **Three Viewports**:
+  - **Cluster View (50% Width)**: Active window occupies 50% width; adjacent left and right neighbors peek into view from the monitor edges. Toggle with <kbd>SUPER</kbd> + <kbd>F</kbd>.
+  - **100% Focused View**: The active window (or multi-app Float Place) expands to fill 100% of the screen within system gaps and status bar. Toggle with <kbd>SUPER</kbd> + <kbd>F</kbd>.
+  - **Overview 2×2**: Shows the active app plus its three nearest app slots in a two-by-two grid, each keeping the monitor aspect ratio like a normal display:
+
+    ```
+    ┌──────────────┬──────────────┐
+    │    App 1     │    App 2     │
+    ├──────────────┼──────────────┤
+    │    App 3     │    App 4     │
+    └──────────────┴──────────────┘
+    ```
+
+    A multi-app **Float Place** counts as **one app**: the slot occupies one cell and its windows tile inside that single cell. Toggle with <kbd>SUPER</kbd> + <kbd>ALT</kbd> + <kbd>O</kbd>, or pick **Overview 2x2** in the minimap controls. The grid always includes the active slot and fills the remaining cells with the nearest occupied slots, so four apps are visible even when the canvas is a long row or column.
+
+    The overview is a true zoom-out: the live windows stay at 100% size, and Quickshell captures each app and scales the capture into its cell. Apps therefore keep their normal full-size layout instead of reflowing like small windows. **Clicking a cell does not leave the overview**: the click (left, right, or middle) is forwarded to the app at the matching full-size coordinate, and the cursor returns to the cell afterwards. After the first click the overview releases its keyboard grab, so typing and shortcuts go straight to that app while the 2×2 grid stays visible. Move with the arrow keys (or <kbd>H</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd>) and press <kbd>Enter</kbd> to focus an app and leave the overview; <kbd>Escape</kbd> leaves without changing focus. Click-through uses the `wlrctl` pointer injector, resolved from `PATH` or `~/.local/bin/wlrctl`.
 - **Directional Navigation**: Use <kbd>SUPER</kbd> + <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> (or <kbd>SUPER</kbd> + <kbd>ALT</kbd> + Arrow) to pan the camera across the 2D plane.
 - **Directional Target Preselection**: Press <kbd>SUPER</kbd> + <kbd>SHIFT</kbd> + <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> before opening an app to force the next launched window to spawn in that direction. Alternatively, press <kbd>SUPER</kbd> + <kbd>ALT</kbd> + <kbd>D</kbd> to cycle the default spawn direction.
 - **Attach / Move Window**: Press <kbd>SUPER</kbd> + <kbd>CTRL</kbd> + <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> to shift the active window relative to its neighbors.
@@ -146,7 +159,7 @@ In **Custom 2D Canvas mode at 100% focused view**, any spatial coordinate slot $
 
 ### Key Capabilities
 
-1. **Native Dwindle Auto-Tiling**: Inside that single $100\%$ slot, multiple windows partition dynamically using binary space partitioning (alternating vertical/horizontal splits).
+1. **Native Dwindle Auto-Tiling**: Inside that single $100\%$ slot, multiple windows partition dynamically using binary space partitioning (alternating vertical/horizontal splits). In **Overview 2×2** the whole Float Place occupies exactly one of the four cells.
 2. **Unified Camera Translation**: When panning the spatial camera away from that slot, all grouped windows pan off-screen together as a unified node.
 3. **Internal Directional Focus**: Arrow navigation first navigates focus between split windows *inside* the Freeform Place; navigating past the outer edge pans the camera to adjacent spatial nodes.
 4. **How to Toggle / Create**:
@@ -175,7 +188,7 @@ Press <kbd>SUPER</kbd> + <kbd>SHIFT</kbd> + <kbd>G</kbd> (or click the Layout ic
 ├────────────────────────────────────────────────────────┤
 │ [ Columns ]       [ Custom 2D ]*       [ Freeform ]     │
 ├────────────────────────────────────────────────────────┤
-│ View:  [ Cluster (50%) ]*   [ Focused (100%) ]  [ Reset]│
+│ View:  [ Cluster (50%) ]   [ Focused (100%) ]*  [ Reset]│
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -201,6 +214,7 @@ All shortcuts are registered in Caelestia's global cheatsheet (<kbd>SUPER</kbd> 
 | | <kbd>SUPER</kbd> + <kbd>Tab</kbd> / <kbd>ALT</kbd> + <kbd>Tab</kbd> | Cycle focus forward in spatial tree sequence |
 | | <kbd>SUPER</kbd> + <kbd>SHIFT</kbd> + <kbd>Tab</kbd> / <kbd>ALT</kbd> + <kbd>SHIFT</kbd> + <kbd>Tab</kbd> | Cycle focus backward in spatial tree sequence |
 | **Window Sizing** | <kbd>SUPER</kbd> + <kbd>F</kbd> | Toggle active window size (100% monitor viewport vs 50% cluster) |
+| | <kbd>SUPER</kbd> + <kbd>ALT</kbd> + <kbd>O</kbd> | Toggle **Overview 2×2** (live zoomed-out view of four apps; Float Place counts as one) |
 | | <kbd>SUPER</kbd> + <kbd>SHIFT</kbd> + <kbd>F</kbd> | Toggle true compositor fullscreen (hides bar) |
 | | <kbd>SUPER</kbd> + <kbd>ALT</kbd> + <kbd>=</kbd> / <kbd>+</kbd> / <kbd>]</kbd> | Widen Columns column width ratio |
 | | <kbd>SUPER</kbd> + <kbd>ALT</kbd> + <kbd>-</kbd> / <kbd>[</kbd> | Narrow Columns column width ratio |
@@ -244,7 +258,7 @@ All shortcuts are registered in Caelestia's global cheatsheet (<kbd>SUPER</kbd> 
 - **Linux Distribution**: Fedora, Arch Linux, openSUSE, Ubuntu, etc.
 - **Compositor**: [Hyprland](https://hyprland.org) ($\ge v0.40$)
 - **Shell**: [Quickshell](https://quickshell.outfoxxed.me) ($\ge v0.0.9$) with Caelestia dotfiles installed in `~/.config/quickshell/caelestia`.
-- **System Utilities**: `jq`, `grim` (for minimap / area picker features).
+- **System Utilities**: `jq`, `grim` (for minimap / area picker features), and `wlrctl` (for overview click-through; install it into `PATH` or `~/.local/bin`).
 
 ---
 

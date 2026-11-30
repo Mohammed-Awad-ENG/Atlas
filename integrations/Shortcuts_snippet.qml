@@ -156,6 +156,12 @@ CustomShortcut {
     onPressed: LayoutState.toggleSlotFloat(Hypr.activeWsId)
 }
 
+CustomShortcut {
+    name: "layoutOverview"
+    description: "Toggle 2x2 overview (four apps at once)"
+    onPressed: LayoutState.toggleOverview(Hypr.activeWsId)
+}
+
 // ── IPC Handler ─────────────────────────────────────────────────────────────
 
 IpcHandler {
@@ -208,5 +214,13 @@ IpcHandler {
 
     function toggleSlotFloat(): void {
         LayoutState.toggleSlotFloat(Hypr.activeWsId);
+    }
+
+    function setPreset(preset: string): void {
+        LayoutState.setCustomPreset(Hypr.activeWsId, preset);
+    }
+
+    function toggleOverview(): void {
+        LayoutState.toggleOverview(Hypr.activeWsId);
     }
 }

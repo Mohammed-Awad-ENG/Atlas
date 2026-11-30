@@ -32,6 +32,13 @@ else
 fi
 echo "--> Found Quickshell binary: ${QS_BIN}"
 
+# wlrctl is needed for overview click-through. The overview still opens without
+# it, but clicks cannot be forwarded into the live app windows.
+if ! command -v wlrctl >/dev/null 2>&1 && [ ! -x "${HOME}/.local/bin/wlrctl" ]; then
+    echo "WARN: wlrctl not found. The 2x2 overview will open, but clicking through"
+    echo "      into apps needs wlrctl in PATH or at ${HOME}/.local/bin/wlrctl."
+fi
+
 if [ ! -d "${CAELESTIA_DIR}" ]; then
     echo "ERROR: Caelestia directory not found at ${CAELESTIA_DIR}"
     echo "       Please install Caelestia dotfiles or check path."
@@ -96,7 +103,33 @@ if idx != -1:
     fi
 fi
 
-# 6. Integrate Content.qml for layout map popout
+# 6. Integrate shell.qml: host the overview surface before the Drawers
+#    surface so Caelestia's bar and side panels stack above it and remain
+#    interactive while the 2x2 overview is open.
+SHELL_FILE="${CAELESTIA_DIR}/shell.qml"
+if [ -f "${SHELL_FILE}" ]; then
+    if ! grep -q 'OverviewOverlay {}' "${SHELL_FILE}"; then
+        echo "==> Integrating persistent overview host into ${SHELL_FILE}..."
+        python3 -c '
+import sys
+path = sys.argv[1]
+src = open(path).read()
+if "\"modules/layout\"" not in src and "modules/layout" not in src:
+    src = "import \"modules/layout\"\n" + src
+needle = "    Drawers {}"
+if "    OverviewOverlay {}" not in src and needle in src:
+    block = ("    // Created before Drawers so the bar and side panels stack\n"
+             "    // above the 2x2 overview and stay interactive.\n"
+             "    OverviewOverlay {}\n")
+    src = src.replace(needle, block + needle, 1)
+    open(path, "w").write(src)
+' "${SHELL_FILE}"
+    else
+        echo "--> Overview host already present in ${SHELL_FILE}."
+    fi
+fi
+
+# 7. Integrate Content.qml for layout map popout
 CONTENT_FILE="${CAELESTIA_DIR}/modules/bar/popouts/Content.qml"
 if [ -f "${CONTENT_FILE}" ]; then
     if ! grep -q 'name: "layoutmap"' "${CONTENT_FILE}"; then
@@ -123,7 +156,7 @@ if idx != -1:
     fi
 fi
 
-# 7. Integrate ShortcutsWindow.qml (Visual cheatsheet under SUPER + /)
+# 8. Integrate ShortcutsWindow.qml (Visual cheatsheet under SUPER + /)
 SHORTCUTS_WIN="${CAELESTIA_DIR}/modules/shortcuts/ShortcutsWindow.qml"
 if [ -f "${SHORTCUTS_WIN}" ]; then
     if ! grep -q '"Spatial"' "${SHORTCUTS_WIN}"; then
@@ -147,7 +180,7 @@ if idx != -1:
     fi
 fi
 
-# 8. Restart Caelestia shell daemon
+# 9. Restart Caelestia shell daemon
 echo "==> Restarting Caelestia Quickshell daemon..."
 if command -v caelestia >/dev/null 2>&1; then
     pkill -f "${QS_BIN} -c caelestia" 2>/dev/null || true
@@ -156,7 +189,7 @@ if command -v caelestia >/dev/null 2>&1; then
     sleep 1
 fi
 
-# 9. Verification smoke test
+# 10. Verification smoke test
 echo "==> Running IPC verification..."
 if "${QS_BIN}" -c caelestia ipc call layout cycle >/dev/null 2>&1; then
     echo "==> SUCCESS: Layout IPC handler is responsive!"

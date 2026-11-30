@@ -130,7 +130,7 @@ Singleton {
     }
     readonly property string customPreset: {
         root.updateTick;
-        return getLayout(activeWsId).customPreset || "half";
+        return getLayout(activeWsId).customPreset || "full";
     }
     readonly property string nextOpenDir: {
         root.updateTick;
@@ -156,7 +156,8 @@ Singleton {
                 activeAddr: null,
                 paperOrientation: "row",
                 paperWidthRatio: 0.5,
-                customPreset: "half",
+                customPreset: "full",
+                lastCustomPreset: "full",
                 nextOpenDir: "right"
             };
         }
@@ -251,6 +252,44 @@ Singleton {
         workspaceLayouts[wsId] = layout;
         notifyChange();
         reapply(wsId);
+    }
+
+    /**
+     * Focus any window in the session by its Hyprland address.
+     *
+     * If the window lives on another workspace, switch to that workspace
+     * first, then pan the spatial canvas to it. Used by notification clicks,
+     * window pickers, etc. so they can jump straight to a window regardless
+     * of where it is.
+     */
+    function focusAddress(addr) {
+        if (!addr)
+            return;
+
+        var win = null;
+        var list = Hypr.toplevels.values;
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].lastIpcObject && list[i].lastIpcObject.address === addr) {
+                win = list[i];
+                break;
+            }
+        }
+
+        if (!win || !win.workspace) {
+            _focusOnly(addr);
+            return;
+        }
+
+        var ws = win.workspace;
+        var isSpecial = (ws.name || "").startsWith("special:");
+        var activeSpecial = Hypr.focusedMonitor?.lastIpcObject?.specialWorkspace?.name ?? "";
+        var onActiveWs = isSpecial ? activeSpecial === ws.name : Hypr.activeWsId === ws.id;
+
+        if (!onActiveWs)
+            Hypr.focusWorkspace(isSpecial ? ws.name : ws.id);
+
+        // travelTo pans the canvas (custom / paper modes) or just focuses (float mode)
+        travelTo(ws.id, addr);
     }
 
     /**
@@ -498,14 +537,93 @@ Singleton {
     }
 
     /**
-     * Set Custom 2D window preset ("half" for cluster view, "full" for focused view).
+     * Set Custom 2D window preset:
+     * - "half"     -> cluster view (50% window)
+     * - "full"     -> focused view (100% window)
+     * - "overview" -> zoomed-out 2x2 page showing four app slots at once
+     *
+     * A Float Place (multi-app slot) always occupies one single cell in the
+     * overview, no matter how many windows are tiled inside it.
      */
     function setCustomPreset(wsId, preset) {
         var layout = getLayout(wsId);
+        if (preset === "grid" || preset === "2x2" || preset === "quad") preset = "overview";
+        if (preset !== "overview") layout.lastCustomPreset = preset;
+        if (preset === "overview") overviewFocusAddr = "";
         layout.customPreset = preset;
         workspaceLayouts[wsId] = layout;
         notifyChange();
         if (layout.mode === "custom") reapply(wsId);
+    }
+
+    /**
+     * Toggle the 2x2 Overview view. Restores the previous preset
+     * (Focused / Cluster) when leaving the overview.
+     */
+    function toggleOverview(wsId) {
+        var layout = getLayout(wsId);
+        if (layout.mode !== "custom") {
+            setMode(wsId, "custom");
+            layout = getLayout(wsId);
+        }
+        if (layout.customPreset === "overview") {
+            closeOverview(wsId);
+        } else {
+            layout.lastCustomPreset = layout.customPreset || "full";
+            setCustomPreset(wsId, "overview");
+        }
+    }
+
+    /**
+     * Focus and raise an app from inside the 2x2 Overview WITHOUT leaving the
+     * overview. The overview stays on screen and keeps drawing the grid; the
+     * app receives keyboard focus so typing works, and the overlay forwards
+     * pointer clicks at the matching full-size coordinate.
+     */
+    function focusOverviewApp(wsId, addr) {
+        if (!addr) return;
+        var layout = getLayout(wsId);
+        if (layout.mode !== "custom" || layout.customPreset !== "overview") return;
+        overviewFocusAddr = addr;
+        _focusOnly(addr);
+        if (Hypr.usingLua) {
+            Hypr.dispatch('hl.dsp.window.alter_zorder({ window = "address:' + addr + '", mode = "top" })');
+        }
+    }
+
+    /**
+     * Focus a window chosen from the 2x2 Overview and leave the overview.
+     * The previous preset (Focused / Cluster) is restored so the chosen app
+     * fills the viewport again instead of staying zoomed out.
+     */
+    function focusOverviewWindow(wsId, addr) {
+        if (!addr) return;
+        var layout = getLayout(wsId);
+        if (layout.customPreset === "overview") {
+            layout.customPreset = layout.lastCustomPreset || "full";
+        }
+        layout.activeAddr = addr;
+        workspaceLayouts[wsId] = layout;
+        notifyChange();
+        reapply(wsId);
+        _pendingOverviewFocusAddr = addr;
+        overviewFocusTimer.restart();
+    }
+
+    /**
+     * Leave the overview without changing the focused window, unless the user
+     * clicked into an app while the overview was open. In that case the layout
+     * returns focused on the app they were last interacting with.
+     */
+    function closeOverview(wsId) {
+        var layout = getLayout(wsId);
+        if (layout.customPreset !== "overview") return;
+        var interacted = overviewFocusAddr;
+        overviewFocusAddr = "";
+        if (interacted && layout.coords && layout.coords[interacted]) {
+            layout.activeAddr = interacted;
+        }
+        setCustomPreset(wsId, layout.lastCustomPreset || "full");
     }
 
     /**
@@ -660,7 +778,7 @@ Singleton {
     function toggleFull(wsId) {
         var layout = getLayout(wsId);
         if (layout.mode === "custom") {
-            var curPreset = layout.customPreset || "half";
+            var curPreset = layout.customPreset || "full";
             setCustomPreset(wsId, curPreset === "full" ? "half" : "full");
         } else if (layout.mode === "paper") {
             var curRatio = layout.paperWidthRatio || 0.5;
@@ -690,6 +808,11 @@ Singleton {
     }
 
     property bool isApplying: false
+    property string _pendingOverviewFocusAddr: ""
+
+    // Last app the user clicked/interacted with inside the 2x2 overview.
+    // Kept so leaving the overview can focus that app instead of the old one.
+    property string overviewFocusAddr: ""
 
     /**
      * Reapply window positions for a workspace.
@@ -960,6 +1083,18 @@ Singleton {
         }
     }
 
+    Timer {
+        id: overviewFocusTimer
+        interval: 200
+        repeat: false
+        onTriggered: {
+            if (root._pendingOverviewFocusAddr) {
+                root._focusOnly(root._pendingOverviewFocusAddr);
+                root._pendingOverviewFocusAddr = "";
+            }
+        }
+    }
+
     Connections {
         target: Hyprland
 
@@ -974,6 +1109,12 @@ Singleton {
             if (cls === "org.quickshell" || title.indexOf("Caelestia") !== -1) return;
 
             var layout = root.getLayout(ws);
+
+            // Keep the overview selection stable while it is open. Incidental
+            // focus changes from stacking the full-size windows must not move
+            // the 2x2 page or change which app will be focused.
+            if (layout.customPreset === "overview") return;
+
             if (layout.mode === "float") {
                 if (layout.activeAddr !== addr) {
                     layout.activeAddr = addr;

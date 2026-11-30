@@ -72,7 +72,15 @@ Item {
             color: Colours.palette.m3outlineVariant
         }
 
-        // ── Window Size Preset & Reset ───────────────────────────────────────
+        StyledText {
+            text: "Overview (2x2) shows the active app plus its three nearest slots as live, scaled-down previews. Float Places count as one app. Click a cell to interact with that app in place; press Enter to focus and leave."
+            font: Tokens.font.body.small
+            color: Colours.palette.m3outlineVariant
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
+        }
+
+        // ── Window Size Presets ──────────────────────────────────────────────
         RowLayout {
             Layout.fillWidth: true
             spacing: Tokens.spacing.small
@@ -84,16 +92,32 @@ Item {
             }
 
             ChipBtn {
-                text: "Cluster (50%)"
+                text: "Cluster 50%"
+                icon: "splitscreen_left"
                 active: root.preset === "half"
                 onClicked: LayoutState.setCustomPreset(root.wsId, "half")
             }
 
             ChipBtn {
-                text: "Focused (100%)"
+                text: "Focused 100%"
+                icon: "fullscreen"
                 active: root.preset === "full"
                 onClicked: LayoutState.setCustomPreset(root.wsId, "full")
             }
+
+            ChipBtn {
+                text: "Overview 2x2"
+                icon: "grid_view"
+                active: root.preset === "overview"
+                highlightColor: Colours.palette.m3secondary
+                onClicked: LayoutState.setCustomPreset(root.wsId, "overview")
+            }
+        }
+
+        // ── Reset ────────────────────────────────────────────────────────────
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Tokens.spacing.small
 
             Item { Layout.fillWidth: true }
 

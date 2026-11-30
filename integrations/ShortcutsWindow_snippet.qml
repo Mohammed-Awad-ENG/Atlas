@@ -66,6 +66,13 @@
         icon: "fullscreen"
     },
     {
+        name: Tr.tr("2x2 Overview (Four Apps)"),
+        keys: "SUPER + ALT + O",
+        desc: Tr.tr("Zoom out the Custom 2D canvas to show four app slots at once; a Float Place counts as one app"),
+        category: "Spatial",
+        icon: "grid_view"
+    },
+    {
         name: Tr.tr("Freeform Place: Toggle Active Slot"),
         keys: "SUPER + ALT + F",
         desc: Tr.tr("Toggle active slot as a multi-app Freeform Place; newly opened apps join and tile natively"),

@@ -40,9 +40,10 @@ hl.bind(mainMod .. " + CTRL + down",       hl.dsp.global("caelestia:layoutAttach
 hl.bind(mainMod .. " + CTRL + left",       hl.dsp.global("caelestia:layoutAttachLeft"))
 hl.bind(mainMod .. " + CTRL + right",      hl.dsp.global("caelestia:layoutAttachRight"))
 
--- Sizing & Freeform Place
+-- Sizing, 2x2 Overview & Freeform Place
 hl.bind(mainMod .. " + F",                 hl.dsp.global("caelestia:layoutToggleFull"))
 hl.bind(mainMod .. " + ALT + F",           hl.dsp.global("caelestia:layoutToggleSlotFloat"))
+hl.bind(mainMod .. " + ALT + O",           hl.dsp.global("caelestia:layoutOverview"))
 hl.bind(mainMod .. " + SHIFT + F",         hl.dsp.window.fullscreen())
 
 -- Columns Strip Width Adjustments

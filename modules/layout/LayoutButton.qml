@@ -28,21 +28,25 @@ Item {
 
     readonly property int wsId: Hypr.activeWsId
     readonly property string mode: LayoutState.activeMode
+    readonly property bool overview: mode === "custom" && LayoutState.customPreset === "overview"
 
     readonly property string modeIcon: {
         if (mode === "paper" || mode === "columns")  return "view_column";
+        if (overview) return "grid_view";
         if (mode === "custom") return "hub";
         return "layers";
     }
 
     readonly property string modeLabel: {
         if (mode === "paper" || mode === "columns")  return "C";
+        if (overview) return "2x2";
         if (mode === "custom") return "S";
         return "F";
     }
 
     readonly property color modeColor: {
         if (mode === "paper" || mode === "columns")  return Colours.palette.m3primary;
+        if (overview) return Colours.palette.m3secondary;
         if (mode === "custom") return Colours.palette.m3tertiary;
         return Colours.palette.m3onSurfaceVariant;
     }
