@@ -59,10 +59,9 @@ Scope {
     // clicked, and warped back. This lets a click inside a scaled preview reach
     // the real app without leaving the overview.
     property bool injecting: false
-    property int injectTargetX: 0
-    property int injectTargetY: 0
-    property int injectSourceX: 0
-    property int injectSourceY: 0
+    property int injectDx: 0
+    property int injectDy: 0
+    property string hoverAddr: ""
     property int passX: 0
     property int passY: 0
     property int passRadius: 0
@@ -105,12 +104,40 @@ Scope {
     }
 
     /**
+     * Pre-arm the click-through cutout while the pointer is over a cell.
+     *
+     * Doing this on hover means the input region and z-order are already ready
+     * when the user presses, so the forwarded click can fire immediately.
+     */
+    function armCell(cellData: var, cellScreenX: real, cellScreenY: real, localX: real, localY: real): void {
+        if (!plan || !cellData || injecting)
+            return;
+        const preview = previewAt(cellData, localX, localY);
+        if (!preview)
+            return;
+        const real = realRectFor(cellData, preview.address);
+        if (!real)
+            return;
+        const u = Math.max(0, Math.min(0.999, (localX - preview.x) / Math.max(1, preview.width)));
+        const v = Math.max(0, Math.min(0.999, (localY - preview.y) / Math.max(1, preview.height)));
+        passX = Math.round(real.x + u * real.width);
+        passY = Math.round(real.y + v * real.height);
+        // A 12x12 cutout tolerates a few pixels of pointer movement between the
+        // last hover update and the forwarded press.
+        passRadius = 6;
+        if (preview.address !== hoverAddr) {
+            hoverAddr = preview.address;
+            LayoutState.raiseOverviewApp(Hypr.activeWsId, preview.address);
+        }
+    }
+
+    /**
      * Forward a pointer event from a scaled preview cell to the real app.
      *
      * cellScreenX/Y is the cell origin in monitor coordinates, localX/Y is the
      * pointer position inside the cell. The preview rect is mapped onto the
-     * full-size app rect, the app is focused and raised, then the cursor is
-     * warped to the mapped point for the click and warped back afterwards.
+     * full-size app rect, the app is raised, then the cursor is warped to the
+     * mapped point for the click and warped back afterwards.
      */
     function interactCell(cellData: var, cellScreenX: real, cellScreenY: real, localX: real, localY: real, button: string): void {
         if (!plan || !cellData || injecting)
@@ -129,24 +156,31 @@ Scope {
         const sourceX = Math.round(cellScreenX + localX);
         const sourceY = Math.round(cellScreenY + localY);
 
+        const armed = hoverAddr === preview.address && passRadius > 0 && Math.abs(passX - targetX) <= passRadius && Math.abs(passY - targetY) <= passRadius;
         injectButton = button || "left";
-        injectTargetX = targetX;
-        injectTargetY = targetY;
-        injectSourceX = sourceX;
-        injectSourceY = sourceY;
+        injectDx = targetX - sourceX;
+        injectDy = targetY - sourceY;
         passX = targetX;
         passY = targetY;
-        passRadius = 2;
+        passRadius = 6;
         injecting = true;
 
-        // Release the keyboard grab and raise/focus the app before the click.
+        // Release the keyboard grab and raise the app; the forwarded click
+        // focuses it natively without warping the cursor to its center.
         keyboardToApp = true;
-        LayoutState.focusOverviewApp(Hypr.activeWsId, preview.address);
+        if (!armed) {
+            hoverAddr = preview.address;
+            LayoutState.raiseOverviewApp(Hypr.activeWsId, preview.address);
+        }
+        // If hover already armed the cutout, only a frame is needed for the
+        // press to reach the app. Otherwise wait for the region/raise to apply.
+        injectTimer.interval = armed ? 16 : 55;
         injectTimer.restart();
     }
 
     function clearInjection(): void {
         injecting = false;
+        hoverAddr = "";
         passRadius = 0;
         injectTimer.stop();
         // Do not kill an in-flight injection: it only takes a few milliseconds
@@ -156,13 +190,14 @@ Scope {
     function injectionCommand(): string {
         // Prefer wlrctl from PATH, then the per-user install location.
         const resolve = 'W="$(command -v wlrctl 2>/dev/null || echo "$HOME/.local/bin/wlrctl")"; ';
-        // Focusing the target app makes Hyprland warp the cursor to the window
-        // center, so the move has to start from the cursor's real position.
-        const readCursor = 'C="$(hyprctl cursorpos | tr -d " ")"; CX="${C%,*}"; CY="${C#*,}"; ';
-        const toTarget = 'MX=$(( ' + injectTargetX + ' - CX )); MY=$(( ' + injectTargetY + ' - CY )); "$W" pointer move "$MX" "$MY"; ';
+        // The pointer is still at the preview cell (nothing focuses or warps it
+        // before this runs), so a fixed offset is exact and avoids extra probes.
+        const forward = '"$W" pointer move ' + injectDx + ' ' + injectDy + '; ';
         const action = injectExtra + '; ';
-        const toSource = readCursor + 'BX=$(( ' + injectSourceX + ' - CX )); BY=$(( ' + injectSourceY + ' - CY )); "$W" pointer move "$BX" "$BY"';
-        return resolve + readCursor + toTarget + 'sleep 0.03; ' + action + 'sleep 0.03; ' + toSource;
+        const back = '"$W" pointer move ' + (-injectDx) + ' ' + (-injectDy);
+        // Hide the hardware cursor for the few milliseconds it spends at the
+        // mapped app coordinate, then always restore it (even on error).
+        return 'trap "hyprctl keyword cursor:invisible false >/dev/null 2>&1" EXIT; ' + 'hyprctl keyword cursor:invisible true >/dev/null 2>&1; ' + resolve + forward + 'sleep 0.005; ' + action + 'sleep 0.005; ' + back;
     }
 
     function activeCellIndex(): int {
@@ -229,9 +264,8 @@ Scope {
     Timer {
         id: injectTimer
 
-        // Give the compositor time to apply the input-region cutout and finish
-        // the focus/raise of the target app before warping the pointer.
-        interval: 150
+        // Just enough time for the input-region cutout and the raise to apply.
+        interval: 45
         repeat: false
         onTriggered: {
             if (!root.injecting)
@@ -246,7 +280,9 @@ Scope {
 
         onExited: (exitCode, exitStatus) => {
             root.injecting = false;
-            root.passRadius = 0;
+            // Keep the cutout armed at the last target so repeated clicks in the
+            // same spot stay on the fast path. It is cleared on pointer exit or
+            // when the overview deactivates.
             if (exitCode !== 0 && root.overviewActive && !root.warnedMissingWlrctl) {
                 root.warnedMissingWlrctl = true;
                 Toaster.toast("Overview Interaction", "Click-through needs wlrctl. Install it or place it in ~/.local/bin.", "error");
@@ -405,6 +441,21 @@ Scope {
                             }
                         }
 
+                        // Subtle primary wash so the cell under the pointer is
+                        // unmistakably the one that will receive the click.
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: cell.radius
+                            color: Colours.palette.m3primary
+                            opacity: mouse.containsMouse ? 0.07 : 0
+
+                            Behavior on opacity {
+                                NumberAnimation {
+                                    duration: 100
+                                }
+                            }
+                        }
+
                         // Border sits above the previews so the selection is visible.
                         Rectangle {
                             anchors.fill: parent
@@ -417,6 +468,32 @@ Scope {
                                 NumberAnimation {
                                     duration: 120
                                 }
+                            }
+                        }
+
+                        // Explicit hint because the preview is a live capture and
+                        // clicks are forwarded rather than handled by the app
+                        // surface directly.
+                        Rectangle {
+                            visible: mouse.containsMouse
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.margins: 10
+                            height: 20
+                            width: hintLabel.implicitWidth + 14
+                            radius: 10
+                            color: "#cc0b0d0f"
+                            border.width: 1
+                            border.color: Colours.palette.m3primary
+
+                            StyledText {
+                                id: hintLabel
+
+                                anchors.centerIn: parent
+                                text: "CLICK TO INTERACT"
+                                font.pixelSize: 9
+                                font.weight: Font.Bold
+                                color: Colours.palette.m3primary
                             }
                         }
 
@@ -481,11 +558,21 @@ Scope {
                             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                             cursorShape: Qt.PointingHandCursor
 
-                            onEntered: root.selectedIndex = cell.index
-                            onClicked: clicked => {
+                            onEntered: {
                                 root.selectedIndex = cell.index;
-                                const button = clicked.button === Qt.RightButton ? "right" : (clicked.button === Qt.MiddleButton ? "middle" : "left");
-                                root.interactCell(cell.modelData, cell.x, cell.y, clicked.x, clicked.y, button);
+                                root.armCell(cell.modelData, cell.x, cell.y, mouse.mouseX, mouse.mouseY);
+                            }
+                            onPositionChanged: point => root.armCell(cell.modelData, cell.x, cell.y, point.x, point.y)
+                            onExited: {
+                                if (!root.injecting) {
+                                    root.hoverAddr = "";
+                                    root.passRadius = 0;
+                                }
+                            }
+                            onPressed: mouse => {
+                                root.selectedIndex = cell.index;
+                                const button = mouse.button === Qt.RightButton ? "right" : (mouse.button === Qt.MiddleButton ? "middle" : "left");
+                                root.interactCell(cell.modelData, cell.x, cell.y, mouse.x, mouse.y, button);
                             }
                         }
                     }

@@ -575,17 +575,19 @@ Singleton {
     }
 
     /**
-     * Focus and raise an app from inside the 2x2 Overview WITHOUT leaving the
-     * overview. The overview stays on screen and keeps drawing the grid; the
-     * app receives keyboard focus so typing works, and the overlay forwards
-     * pointer clicks at the matching full-size coordinate.
+     * Raise an app from inside the 2x2 Overview WITHOUT leaving the overview
+     * or moving the real cursor. The overview stays on screen and keeps drawing
+     * the grid; clicking the preview forwards a click at the matching full-size
+     * coordinate, and the app focuses itself natively from that click.
      */
-    function focusOverviewApp(wsId, addr) {
+    function raiseOverviewApp(wsId, addr) {
         if (!addr) return;
         var layout = getLayout(wsId);
         if (layout.mode !== "custom" || layout.customPreset !== "overview") return;
         overviewFocusAddr = addr;
-        _focusOnly(addr);
+        // Raise only. do not focus here: Hyprland's focus dispatcher warps the
+        // real cursor to the window center, which the user sees as a snap. The
+        // forwarded click itself focuses the window natively.
         if (Hypr.usingLua) {
             Hypr.dispatch('hl.dsp.window.alter_zorder({ window = "address:' + addr + '", mode = "top" })');
         }
