@@ -61,7 +61,7 @@
     {
         name: Tr.tr("Toggle Full Window Size"),
         keys: "SUPER + F",
-        desc: Tr.tr("Toggle active window between full monitor size and 50% cluster/strip width"),
+        desc: Tr.tr("Cycle the active window through 50% cluster -> 100% focused -> 2x2 overview"),
         category: "Spatial",
         icon: "fullscreen"
     },

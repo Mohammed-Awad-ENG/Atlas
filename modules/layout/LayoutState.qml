@@ -447,7 +447,10 @@ Singleton {
         var layout = getLayout(wsId);
         if (layout.mode === "float") return;
 
-        var curAddr = layout.activeAddr || _focusedOrFirstAddr(wsId);
+        var isOverview = layout.mode === "custom" && layout.customPreset === "overview";
+        var curAddr = (isOverview && layout.coords && layout.coords[overviewSelectedAddr])
+            ? overviewSelectedAddr
+            : (layout.activeAddr || _focusedOrFirstAddr(wsId));
         if (!curAddr) return;
 
         if (targetAddr) {
@@ -491,6 +494,63 @@ Singleton {
                 moveWindowToSlot(wsId, curAddr, 0, 0, targetIdx);
             }
         } else if (layout.mode === "custom") {
+            if (isOverview && !targetAddr) {
+                var plan = Spatial.overviewPlan(layout.coords, layout.activeAddr, Hypr.focusedMonitor, 0);
+                var curCell = null;
+                for (var ci = 0; ci < plan.cells.length; ci++) {
+                    if (plan.cells[ci].addresses.indexOf(curAddr) !== -1) {
+                        curCell = plan.cells[ci];
+                        break;
+                    }
+                }
+                if (!curCell) return;
+
+                var dOverview = Spatial.DIRS[direction] || Spatial.DIRS["right"];
+                var targetCol = curCell.col + dOverview.dx;
+                var targetRow = curCell.row + dOverview.dy;
+                if (targetCol < 0 || targetCol >= plan.cols || targetRow < 0 || targetRow >= plan.rows) {
+                    return;
+                }
+
+                var targetCell = null;
+                for (var ti = 0; ti < plan.cells.length; ti++) {
+                    if (plan.cells[ti].col === targetCol && plan.cells[ti].row === targetRow) {
+                        targetCell = plan.cells[ti];
+                        break;
+                    }
+                }
+                if (!targetCell || targetCell.key === curCell.key) return;
+
+                var newCoords = {};
+                for (var ca in layout.coords) {
+                    newCoords[ca] = { x: layout.coords[ca].x, y: layout.coords[ca].y };
+                }
+                for (var ai = 0; ai < curCell.addresses.length; ai++) {
+                    var a1 = curCell.addresses[ai];
+                    if (newCoords[a1]) newCoords[a1] = { x: targetCell.gx, y: targetCell.gy };
+                }
+                for (var bi = 0; bi < targetCell.addresses.length; bi++) {
+                    var a2 = targetCell.addresses[bi];
+                    if (newCoords[a2]) newCoords[a2] = { x: curCell.gx, y: curCell.gy };
+                }
+
+                layout.floatSlots = layout.floatSlots || {};
+                var wasCurFloat = !!layout.floatSlots[curCell.key];
+                var wasTargetFloat = !!layout.floatSlots[targetCell.key];
+                if (wasTargetFloat) layout.floatSlots[curCell.key] = true;
+                else delete layout.floatSlots[curCell.key];
+                if (wasCurFloat) layout.floatSlots[targetCell.key] = true;
+                else delete layout.floatSlots[targetCell.key];
+
+                layout.coords = newCoords;
+                layout.activeAddr = curAddr;
+                overviewSelectedAddr = curAddr;
+                workspaceLayouts[wsId] = layout;
+                notifyChange();
+                reapply(wsId);
+                return;
+            }
+
             var curPos = layout.coords[curAddr] || { x: 0, y: 0 };
             var d = Spatial.DIRS[direction] || Spatial.DIRS["right"];
             var targetGx = curPos.x + d.dx;
@@ -549,7 +609,14 @@ Singleton {
         var layout = getLayout(wsId);
         if (preset === "grid" || preset === "2x2" || preset === "quad") preset = "overview";
         if (preset !== "overview") layout.lastCustomPreset = preset;
-        if (preset === "overview") overviewFocusAddr = "";
+        if (preset === "overview") {
+            overviewFocusAddr = "";
+            // Start the close/move target on the same app the overview opens
+            // focused on. The overlay keeps this in sync as the selection moves.
+            overviewSelectedAddr = layout.activeAddr || "";
+        } else {
+            overviewSelectedAddr = "";
+        }
         layout.customPreset = preset;
         workspaceLayouts[wsId] = layout;
         notifyChange();
@@ -575,6 +642,43 @@ Singleton {
     }
 
     /**
+     * Close the window the user is currently acting on.
+     *
+     * While the 2x2 overview is open this targets the highlighted preview,
+     * not whichever window kept Hyprland focus when the overview opened. The
+     * grid's active anchor is moved to that slot first, so after the window
+     * disappears the layout re-centers on its nearest neighbour instead of
+     * jumping to an unrelated part of the canvas.
+     */
+    function closeFocused(wsId) {
+        var layout = getLayout(wsId);
+        var inOverview = layout.mode === "custom" && layout.customPreset === "overview";
+
+        if (inOverview) {
+            var addr = overviewSelectedAddr;
+            if (!addr || !layout.coords || !layout.coords[addr]) {
+                addr = (layout.activeAddr && layout.coords && layout.coords[layout.activeAddr]) ? layout.activeAddr : "";
+            }
+            if (!addr) return;
+            if (overviewFocusAddr === addr) {
+                overviewFocusAddr = "";
+            }
+            layout.activeAddr = addr;
+            workspaceLayouts[wsId] = layout;
+            if (Hypr.usingLua)
+                Hypr.dispatch('hl.dsp.window.close({ window = "address:' + addr + '" })');
+            else
+                Hypr.dispatch("killwindow address:" + addr);
+            return;
+        }
+
+        if (Hypr.usingLua)
+            Hypr.dispatch('hl.dsp.window.close()');
+        else
+            Hypr.dispatch("killwindow");
+    }
+
+    /**
      * Raise an app from inside the 2x2 Overview WITHOUT leaving the overview
      * or moving the real cursor. The overview stays on screen and keeps drawing
      * the grid; clicking the preview forwards a click at the matching full-size
@@ -597,15 +701,18 @@ Singleton {
     /**
      * Focus a window chosen from the 2x2 Overview and leave the overview.
      * The previous preset (Focused / Cluster) is restored so the chosen app
-     * fills the viewport again instead of staying zoomed out.
+     * fills the viewport again instead of staying zoomed out. Pass `preset`
+     * (e.g. "full") to force a specific size when leaving.
      */
-    function focusOverviewWindow(wsId, addr) {
+    function focusOverviewWindow(wsId, addr, preset) {
         if (!addr) return;
         var layout = getLayout(wsId);
         if (layout.customPreset === "overview") {
-            layout.customPreset = layout.lastCustomPreset || "full";
+            layout.customPreset = preset || layout.lastCustomPreset || "full";
         }
+        if (preset) layout.lastCustomPreset = preset;
         layout.activeAddr = addr;
+        overviewSelectedAddr = "";
         workspaceLayouts[wsId] = layout;
         notifyChange();
         reapply(wsId);
@@ -623,6 +730,7 @@ Singleton {
         if (layout.customPreset !== "overview") return;
         var interacted = overviewFocusAddr;
         overviewFocusAddr = "";
+        overviewSelectedAddr = "";
         if (interacted && layout.coords && layout.coords[interacted]) {
             layout.activeAddr = interacted;
         }
@@ -783,7 +891,7 @@ Singleton {
 
     /**
      * Toggle full window size for the focused window in current mode:
-     * - In custom 2D mode: toggles between "half" (50%) and "full" (100% monitor size).
+     * - In custom 2D mode: cycles "half" (50%) -> "full" (100%) -> "overview" (2x2).
      * - In paper mode: toggles between 0.5 (half width) and 1.0 (full width).
      * - In float mode: toggles Hyprland fullscreen.
      */
@@ -791,7 +899,8 @@ Singleton {
         var layout = getLayout(wsId);
         if (layout.mode === "custom") {
             var curPreset = layout.customPreset || "full";
-            setCustomPreset(wsId, curPreset === "full" ? "half" : "full");
+            var nextPreset = curPreset === "half" ? "full" : (curPreset === "full" ? "overview" : "half");
+            setCustomPreset(wsId, nextPreset);
         } else if (layout.mode === "paper") {
             var curRatio = layout.paperWidthRatio || 0.5;
             setPaperWidthRatio(wsId, curRatio >= 0.9 ? 0.5 : 1.0);
@@ -828,6 +937,10 @@ Singleton {
     // Last app the user clicked/interacted with inside the 2x2 overview.
     // Kept so leaving the overview can focus that app instead of the old one.
     property string overviewFocusAddr: ""
+
+    // App currently highlighted in the 2x2 overview grid. Super+C and
+    // Super+Ctrl+arrows act on this app while the overview is open.
+    property string overviewSelectedAddr: ""
 
     /**
      * Reapply window positions for a workspace.
@@ -1030,6 +1143,11 @@ Singleton {
         if (!layout.activeAddr || liveAddrs.indexOf(layout.activeAddr) === -1) {
             if (liveAddrs.length === 0) {
                 layout.activeAddr = null;
+                if (layout.mode === "custom" && layout.customPreset === "overview") {
+                    layout.customPreset = layout.lastCustomPreset || "full";
+                    overviewSelectedAddr = "";
+                    overviewFocusAddr = "";
+                }
             } else if (oldActivePos) {
                 var bestAddr = liveAddrs[0];
                 var minDistance = 99999999;
@@ -1147,9 +1265,19 @@ Singleton {
         }
 
         function onRawEvent(event) {
-            if (root.isApplying) return;
             var n = event.name;
             if (["openwindow", "closewindow"].includes(n)) {
+                reapplyTimer.restart();
+            }
+        }
+    }
+
+    Connections {
+        target: Hypr.toplevels
+
+        function onValuesChanged() {
+            var layout = root.getLayout(root.activeWsId);
+            if (layout.mode !== "float") {
                 reapplyTimer.restart();
             }
         }

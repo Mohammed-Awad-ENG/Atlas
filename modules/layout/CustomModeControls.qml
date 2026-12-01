@@ -19,7 +19,7 @@ import "."
  *
  * Center window branches in 4 directions: UP, DOWN, LEFT, RIGHT.
  * Navigation is handled via Super+Arrows or clicking tiles in the minimap.
- * View presets allow toggling between Cluster (50%) and Focused (100%).
+ * View presets cycle Cluster (50%) -> Focused (100%) -> Overview (2x2).
  */
 Item {
     id: root
@@ -81,36 +81,45 @@ Item {
         }
 
         // ── Window Size Presets ──────────────────────────────────────────────
-        RowLayout {
+        ColumnLayout {
             Layout.fillWidth: true
             spacing: Tokens.spacing.small
 
             StyledText {
-                text: "View:"
+                text: "View"
                 font: Tokens.font.body.small
                 color: Colours.palette.m3onSurfaceVariant
             }
 
-            ChipBtn {
-                text: "Cluster 50%"
-                icon: "splitscreen_left"
-                active: root.preset === "half"
-                onClicked: LayoutState.setCustomPreset(root.wsId, "half")
-            }
+            // Two columns so the preset chips never overflow the popout width.
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignLeft
+                columns: 2
+                columnSpacing: Tokens.spacing.small
+                rowSpacing: Tokens.spacing.small
 
-            ChipBtn {
-                text: "Focused 100%"
-                icon: "fullscreen"
-                active: root.preset === "full"
-                onClicked: LayoutState.setCustomPreset(root.wsId, "full")
-            }
+                ChipBtn {
+                    text: "Cluster 50%"
+                    icon: "splitscreen_left"
+                    active: root.preset === "half"
+                    onClicked: LayoutState.setCustomPreset(root.wsId, "half")
+                }
 
-            ChipBtn {
-                text: "Overview 2x2"
-                icon: "grid_view"
-                active: root.preset === "overview"
-                highlightColor: Colours.palette.m3secondary
-                onClicked: LayoutState.setCustomPreset(root.wsId, "overview")
+                ChipBtn {
+                    text: "Focused 100%"
+                    icon: "fullscreen"
+                    active: root.preset === "full"
+                    onClicked: LayoutState.setCustomPreset(root.wsId, "full")
+                }
+
+                ChipBtn {
+                    text: "Overview 2x2"
+                    icon: "grid_view"
+                    active: root.preset === "overview"
+                    highlightColor: Colours.palette.m3secondary
+                    onClicked: LayoutState.setCustomPreset(root.wsId, "overview")
+                }
             }
         }
 

@@ -6,6 +6,7 @@ pragma ComponentBehavior: Bound
 // ============================================================================
 
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -13,6 +14,7 @@ import Quickshell.Widgets
 import Caelestia.Config
 import qs.components
 import qs.components.containers
+import qs.components.images
 import qs.services
 import qs.utils
 import "."
@@ -45,7 +47,20 @@ Scope {
         Hypr.toplevels.values;
         if (!root.overviewActive)
             return null;
-        return Spatial.overviewPlan(LayoutState.activeCoords, LayoutState.activeAddr, Hypr.focusedMonitor, LayoutState.gaps);
+        const rawCoords = LayoutState.activeCoords;
+        if (!rawCoords)
+            return null;
+        const liveCoords = {};
+        let count = 0;
+        for (const addr in rawCoords) {
+            if (root.toplevelFor(addr)) {
+                liveCoords[addr] = rawCoords[addr];
+                count++;
+            }
+        }
+        if (count === 0)
+            return null;
+        return Spatial.overviewPlan(liveCoords, LayoutState.activeAddr, Hypr.focusedMonitor, 0);
     }
 
     property int selectedIndex: 0
@@ -84,12 +99,33 @@ Scope {
     property int passY: 0
     property int passRadius: 0
 
-    readonly property string injectExtra: injectButton === "right" ? '"$W" pointer click right' : (injectButton === "middle" ? '"$W" pointer click middle' : '"$W" pointer click left')
+    property string injectExtra: '"$W" pointer click left'
     property string injectButton: "left"
+
+    function setInjectClick(button: string): void {
+        injectButton = button || "left";
+        if (injectButton === "right")
+            injectExtra = '"$W" pointer click right';
+        else if (injectButton === "middle")
+            injectExtra = '"$W" pointer click middle';
+        else
+            injectExtra = '"$W" pointer click left';
+    }
+
+    function setInjectScroll(dx: int, dy: int): void {
+        injectButton = "scroll";
+        // wlrctl pointer scroll takes Y [X]; use discrete steps.
+        injectExtra = '"$W" pointer scroll ' + dy + ' ' + dx;
+    }
     property bool warnedMissingWlrctl: false
 
     function realRectFor(cellData: var, address: string): var {
-        if (!plan || !cellData)
+        if (!plan || !cellData || !address)
+            return null;
+        // The plan can briefly outlive a window that was just closed. Never
+        // aim an injected click at an app that no longer exists, otherwise the
+        // click lands on whatever unrelated window is underneath.
+        if (!root.toplevelFor(address))
             return null;
         const p = plan;
         let list;
@@ -122,11 +158,43 @@ Scope {
     }
 
     /**
+     * App address that close/move actions should use for a cell. A Float Place
+     * can hold several windows, so prefer the one that is currently active.
+     */
+    function preferredAddrFor(cellData: var): string {
+        if (!cellData || !cellData.addresses || cellData.addresses.length === 0)
+            return "";
+        if (cellData.addresses.indexOf(LayoutState.activeAddr) !== -1)
+            return LayoutState.activeAddr;
+        return cellData.addresses[0] || "";
+    }
+
+    /**
+     * Cell occupying a fixed grid position, or null for an empty slot.
+     * Empty slots are drawn as wallpaper so leftover windows never show
+     * through when fewer than four apps are available.
+     */
+    function cellAt(col: int, row: int): var {
+        if (!plan)
+            return null;
+        for (let i = 0; i < plan.cells.length; i++) {
+            if (plan.cells[i].col === col && plan.cells[i].row === row)
+                return plan.cells[i];
+        }
+        return null;
+    }
+
+    function syncSelectedAddr(): void {
+        const cellData = (plan && plan.cells[root.selectedIndex]) ? plan.cells[root.selectedIndex] : null;
+        LayoutState.overviewSelectedAddr = cellData ? root.preferredAddrFor(cellData) : "";
+    }
+
+    /**
      * Pre-arm the click-through cutout while the pointer is over a cell.
      *
-     * Hovering only prepares the input region. It must not raise the app or
-     * remember it as the close target: merely moving across the grid would
-     * otherwise change which window gets focused when the overview closes.
+     * Hovering only prepares the input region and highlights the acting app for
+     * Super+C / Super+Ctrl+arrows. It must not raise the app or change which
+     * window gets focused when the overview closes.
      */
     function armCell(cellData: var, cellScreenX: real, cellScreenY: real, localX: real, localY: real): void {
         if (!plan || !cellData || injecting)
@@ -134,7 +202,10 @@ Scope {
         const preview = previewAt(cellData, localX, localY);
         if (!preview)
             return;
+        if (!root.toplevelFor(preview.address))
+            return;
         hoverAddr = preview.address;
+        LayoutState.overviewSelectedAddr = preview.address;
         if (useWindowMoveInjection) {
             // The cutout is opened only after the app has been moved under the
             // stationary pointer. Opening it on hover would steal pointer focus
@@ -197,7 +268,7 @@ Scope {
      * there, and the app is shifted back. This avoids both the visible cursor
      * warp and runtime cursor hiding.
      */
-    function beginMoveInjection(preview: var, real: var, sourceX: int, sourceY: int, targetX: int, targetY: int, button: string): void {
+    function beginMoveInjection(preview: var, real: var, sourceX: int, sourceY: int, targetX: int, targetY: int): void {
         // Restore to the layout rect, not to toplevel.lastIpcObject.at. The IPC
         // object can lag one move behind after a previous click, which made the
         // next injection start from the old off-screen coordinate and left the
@@ -206,7 +277,6 @@ Scope {
         const oldY = Math.round(real.y);
 
         injectAddr = preview.address;
-        injectButton = button || "left";
         clickX = sourceX;
         clickY = sourceY;
         maskReady = false;
@@ -228,6 +298,36 @@ Scope {
         moveTimer.restart();
     }
 
+    function interactScroll(cellData: var, cellScreenX: real, cellScreenY: real, localX: real, localY: real, angleDx: int, angleDy: int): void {
+        if (!plan || !cellData || injecting)
+            return;
+        const preview = previewAt(cellData, localX, localY);
+        if (!preview)
+            return;
+        if (!root.toplevelFor(preview.address))
+            return;
+        const real = realRectFor(cellData, preview.address);
+        if (!real)
+            return;
+
+        const u = Math.max(0, Math.min(0.999, (localX - preview.x) / Math.max(1, preview.width)));
+        const v = Math.max(0, Math.min(0.999, (localY - preview.y) / Math.max(1, preview.height)));
+        const targetX = Math.round(real.x + u * real.width);
+        const targetY = Math.round(real.y + v * real.height);
+        const sourceX = Math.round(cellScreenX + localX);
+        const sourceY = Math.round(cellScreenY + localY);
+
+        const stepY = angleDy === 0 ? 0 : -Math.sign(angleDy) * Math.max(1, Math.round(Math.abs(angleDy) / 120));
+        const stepX = angleDx === 0 ? 0 : Math.sign(angleDx) * Math.max(1, Math.round(Math.abs(angleDx) / 120));
+        if (stepX === 0 && stepY === 0)
+            return;
+
+        setInjectScroll(stepX, stepY);
+        if (useWindowMoveInjection) {
+            beginMoveInjection(preview, real, sourceX, sourceY, targetX, targetY);
+        }
+    }
+
     /**
      * Forward a pointer event from a scaled preview cell to the real app.
      *
@@ -242,6 +342,8 @@ Scope {
         const preview = previewAt(cellData, localX, localY);
         if (!preview)
             return;
+        if (!root.toplevelFor(preview.address))
+            return;
         const real = realRectFor(cellData, preview.address);
         if (!real)
             return;
@@ -253,15 +355,16 @@ Scope {
         const sourceX = Math.round(cellScreenX + localX);
         const sourceY = Math.round(cellScreenY + localY);
 
+        setInjectClick(button);
         if (useWindowMoveInjection) {
-            beginMoveInjection(preview, real, sourceX, sourceY, targetX, targetY, button);
+            beginMoveInjection(preview, real, sourceX, sourceY, targetX, targetY);
             return;
         }
 
         const coversTarget = hoverAddr === preview.address && passRadius > 0 && Math.abs(passX - targetX) <= passRadius && Math.abs(passY - targetY) <= passRadius;
         const armed = coversTarget && maskReady;
         injectAddr = preview.address;
-        injectButton = button || "left";
+        setInjectClick(button);
         injectDx = targetX - sourceX;
         injectDy = targetY - sourceY;
         passX = targetX;
@@ -419,9 +522,37 @@ Scope {
     }
 
     onPlanChanged: {
-        if (plan && plan.cells.length > 0)
-            selectedIndex = activeCellIndex();
+        if (root.injectAddr && !root.toplevelFor(root.injectAddr))
+            root.clearInjection();
+        if (root.keyboardToApp && LayoutState.overviewFocusAddr && !root.toplevelFor(LayoutState.overviewFocusAddr))
+            root.keyboardToApp = false;
+
+        if (!plan || plan.cells.length === 0) {
+            LayoutState.overviewSelectedAddr = "";
+            return;
+        }
+
+        // Keep the keyboard selection on the same app across a reflow (for
+        // example after Super+C closed another window). Only fall back to the
+        // active cell when the previously selected app is no longer visible.
+        let idx = -1;
+        const keep = LayoutState.overviewSelectedAddr;
+        if (keep) {
+            for (let i = 0; i < plan.cells.length; i++) {
+                if (plan.cells[i].addresses.indexOf(keep) !== -1) {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+        if (idx === -1)
+            idx = root.activeCellIndex();
+        if (idx >= 0 && idx < plan.cells.length)
+            root.selectedIndex = idx;
+        root.syncSelectedAddr();
     }
+
+    onSelectedIndexChanged: root.syncSelectedAddr()
 
     Timer {
         id: armTimer
@@ -551,12 +682,16 @@ Scope {
             // While interacting, a small cutout at the mapped app coordinate
             // lets the synthetic click reach the real window underneath.
             mask: Region {
+                id: inputMask
+
                 x: 0
                 y: 0
                 width: win.active ? win.width : 0
                 height: win.active ? win.height : 0
 
                 Region {
+                    id: inputCutout
+
                     x: root.passRadius > 0 ? root.passX - root.passRadius : 0
                     y: root.passRadius > 0 ? root.passY - root.passRadius : 0
                     width: root.passRadius > 0 ? root.passRadius * 2 : 0
@@ -570,7 +705,29 @@ Scope {
                 root.keyboardToApp = false;
                 if (active) {
                     root.selectedIndex = root.activeCellIndex();
+                    root.syncSelectedAddr();
                     Qt.callLater(keys.forceActiveFocus);
+                }
+                // Quickshell does not always push a Region update when only the
+                // root geometry changes (e.g. the window was created closed and
+                // then the overview opens). Force the new input mask out.
+                Qt.callLater(() => inputMask.changed());
+            }
+
+            Connections {
+                target: root
+
+                function onPassRadiusChanged() {
+                    inputCutout.changed();
+                    inputMask.changed();
+                }
+
+                function onPassXChanged() {
+                    inputCutout.changed();
+                }
+
+                function onPassYChanged() {
+                    inputCutout.changed();
                 }
             }
 
@@ -612,14 +769,70 @@ Scope {
                     }
                 }
 
-                // Opaque backdrop: the stacked live windows must not show through.
-                Rectangle {
+                // Wallpaper backdrop. Drawing the actual wallpaper (instead of
+                // relying on the desktop behind the overlay) keeps the stacked
+                // full-size apps hidden and makes empty overview slots show the
+                // real wallpaper rather than whatever window is underneath.
+                Item {
+                    id: wallpaperBackdrop
+
                     anchors.fill: parent
-                    color: "#e6080a0c"
+
+                    Rectangle {
+                        anchors.fill: parent
+                        color: "#0b0d10"
+                    }
+
+                    CachingImage {
+                        anchors.fill: parent
+                        path: Wallpapers.current
+                    }
 
                     MouseArea {
                         anchors.fill: parent
                         onClicked: LayoutState.closeOverview(Hypr.activeWsId)
+                    }
+                }
+
+                // Empty 2x2 slots: transparent so the wallpaper shows through.
+                Repeater {
+                    model: win.active && root.plan ? root.plan.cols * root.plan.rows : 0
+
+                    delegate: Item {
+                        id: emptySlot
+
+                        required property int index
+
+                        readonly property var planRef: root.plan
+                        readonly property int planCols: planRef ? planRef.cols : 2
+                        readonly property int col: index % planCols
+                        readonly property int row: Math.floor(index / planCols)
+                        readonly property bool occupied: root.cellAt(col, row) !== null
+
+                        x: planRef ? planRef.baseX + col * planRef.cellW : 0
+                        y: planRef ? planRef.baseY + row * planRef.cellH : 0
+                        width: planRef ? planRef.cellW : 0
+                        height: planRef ? planRef.cellH : 0
+                        visible: !occupied
+
+                        // Absorb pointer events on empty slots so clicking an
+                        // empty cell does not close the overview or hit a
+                        // background window.
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: Qt.AllButtons
+
+                            onEntered: {
+                                if (!root.injecting) {
+                                    root.hoverAddr = "";
+                                    root.maskReady = false;
+                                    root.passRadius = 0;
+                                }
+                            }
+                            onClicked: mouse => mouse.accepted = true
+                            onWheel: wheel => wheel.accepted = true
+                        }
                     }
                 }
 
@@ -638,11 +851,11 @@ Scope {
                         readonly property bool selected: index === root.selectedIndex
                         readonly property bool isFloatPlace: modelData.addresses.length > 1
 
-                        x: planRef ? planRef.baseX + col * (planRef.cellW + planRef.gap) : 0
-                        y: planRef ? planRef.baseY + row * (planRef.cellH + planRef.gap) : 0
+                        x: planRef ? planRef.baseX + col * planRef.cellW : 0
+                        y: planRef ? planRef.baseY + row * planRef.cellH : 0
                         width: planRef ? planRef.cellW : 0
                         height: planRef ? planRef.cellH : 0
-                        radius: 14
+                        radius: 0
                         color: "#1b1d20"
 
                         // Live previews, scaled from the full-size app capture.
@@ -670,28 +883,14 @@ Scope {
                             }
                         }
 
-                        // Subtle primary wash so the cell under the pointer is
-                        // unmistakably the one that will receive the click.
+                        // Grid/selection border above previews.
                         Rectangle {
                             anchors.fill: parent
-                            radius: cell.radius
-                            color: Colours.palette.m3primary
-                            opacity: mouse.containsMouse ? 0.07 : 0
-
-                            Behavior on opacity {
-                                NumberAnimation {
-                                    duration: 100
-                                }
-                            }
-                        }
-
-                        // Border sits above the previews so the selection is visible.
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: cell.radius
+                            radius: 0
                             color: "transparent"
-                            border.width: cell.selected ? 3 : 1
-                            border.color: cell.selected ? Colours.palette.m3primary : Colours.palette.m3outlineVariant
+                            border.width: cell.selected ? 2 : 1
+                            border.color: "#ffffff"
+                            z: 10
 
                             Behavior on border.width {
                                 NumberAnimation {
@@ -700,60 +899,7 @@ Scope {
                             }
                         }
 
-                        // Explicit hint because the preview is a live capture and
-                        // clicks are forwarded rather than handled by the app
-                        // surface directly.
-                        Rectangle {
-                            visible: mouse.containsMouse
-                            anchors.top: parent.top
-                            anchors.left: parent.left
-                            anchors.margins: 10
-                            height: 20
-                            width: hintLabel.implicitWidth + 14
-                            radius: 10
-                            color: "#cc0b0d0f"
-                            border.width: 1
-                            border.color: Colours.palette.m3primary
 
-                            StyledText {
-                                id: hintLabel
-
-                                anchors.centerIn: parent
-                                text: "CLICK TO INTERACT"
-                                font.pixelSize: 9
-                                font.weight: Font.Bold
-                                color: Colours.palette.m3primary
-                            }
-                        }
-
-                        // Hover strip with the app title.
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            anchors.margins: 10
-                            height: 26
-                            radius: 8
-                            color: "#b30b0d0f"
-                            opacity: cell.selected || mouse.containsMouse ? 1 : 0
-
-                            Behavior on opacity {
-                                NumberAnimation {
-                                    duration: 120
-                                }
-                            }
-
-                            StyledText {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
-                                verticalAlignment: Text.AlignVCenter
-                                text: root.cellTitle(cell.modelData)
-                                font.pixelSize: 12
-                                color: "#e8e8e8"
-                                elide: Text.ElideRight
-                            }
-                        }
 
                         // Float Place badge makes a multi-window cell obvious.
                         Rectangle {
@@ -763,10 +909,10 @@ Scope {
                             anchors.margins: 10
                             height: 20
                             width: floatLabel.implicitWidth + 14
-                            radius: 10
+                            radius: 0
                             color: "#cc0b0d0f"
                             border.width: 1
-                            border.color: Colours.palette.m3primary
+                            border.color: "#ffffff"
 
                             StyledText {
                                 id: floatLabel
@@ -775,7 +921,7 @@ Scope {
                                 text: "FLOAT PLACE"
                                 font.pixelSize: 9
                                 font.weight: Font.Bold
-                                color: Colours.palette.m3primary
+                                color: "#ffffff"
                             }
                         }
 
@@ -783,6 +929,7 @@ Scope {
                             id: mouse
 
                             anchors.fill: parent
+                            z: 100
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                             cursorShape: Qt.PointingHandCursor
@@ -799,12 +946,23 @@ Scope {
                                     root.passRadius = 0;
                                 }
                             }
-                            onReleased: mouse => {
-                                if (!mouse.containsMouse)
-                                    return;
+                            onWheel: wheel => {
                                 root.selectedIndex = cell.index;
-                                const button = mouse.button === Qt.RightButton ? "right" : (mouse.button === Qt.MiddleButton ? "middle" : "left");
-                                root.interactCell(cell.modelData, cell.x, cell.y, mouse.x, mouse.y, button);
+                                root.interactScroll(cell.modelData, cell.x, cell.y, wheel.x, wheel.y, wheel.angleDelta.x, wheel.angleDelta.y);
+                                wheel.accepted = true;
+                            }
+                            onClicked: ev => {
+                                root.selectedIndex = cell.index;
+                                const preview = root.previewAt(cell.modelData, ev.x, ev.y);
+                                if ((ev.modifiers & Qt.ShiftModifier) && preview) {
+                                    root.clearInjection();
+                                    // Shift+click opens the app at 100% and leaves
+                                    // the overview, instead of forwarding the click.
+                                    LayoutState.focusOverviewWindow(Hypr.activeWsId, preview.address, "full");
+                                    return;
+                                }
+                                const button = ev.button === Qt.RightButton ? "right" : (ev.button === Qt.MiddleButton ? "middle" : "left");
+                                root.interactCell(cell.modelData, cell.x, cell.y, ev.x, ev.y, button);
                             }
                         }
                     }
