@@ -62,6 +62,24 @@ Scope {
     property int injectDx: 0
     property int injectDy: 0
     property string hoverAddr: ""
+    property string injectAddr: ""
+    property bool maskReady: false
+    // Preferred click-through path: leave the pointer alone and move the real
+    // app under it for the few milliseconds of the click. This avoids the
+    // visible cursor warp entirely. The old warp path remains as a fallback.
+    property bool useWindowMoveInjection: true
+    property bool previewsFrozen: false
+    property bool moveActive: false
+    property string moveAddr: ""
+    property int restoreX: 0
+    property int restoreY: 0
+    property int clickX: 0
+    property int clickY: 0
+    // Cursor hiding is temporarily disabled: toggling cursor:invisible through
+    // hl.config on every click caused DRM cursor-plane churn and destabilized
+    // the compositor on this host. Keep it behind a flag until a safe method is
+    // available; clicks must still work even when the cursor is visible.
+    property bool hideCursorDuringInjection: false
     property int passX: 0
     property int passY: 0
     property int passRadius: 0
@@ -106,8 +124,9 @@ Scope {
     /**
      * Pre-arm the click-through cutout while the pointer is over a cell.
      *
-     * Doing this on hover means the input region and z-order are already ready
-     * when the user presses, so the forwarded click can fire immediately.
+     * Hovering only prepares the input region. It must not raise the app or
+     * remember it as the close target: merely moving across the grid would
+     * otherwise change which window gets focused when the overview closes.
      */
     function armCell(cellData: var, cellScreenX: real, cellScreenY: real, localX: real, localY: real): void {
         if (!plan || !cellData || injecting)
@@ -115,20 +134,98 @@ Scope {
         const preview = previewAt(cellData, localX, localY);
         if (!preview)
             return;
+        hoverAddr = preview.address;
+        if (useWindowMoveInjection) {
+            // The cutout is opened only after the app has been moved under the
+            // stationary pointer. Opening it on hover would steal pointer focus
+            // from the overview as soon as the cursor entered a preview.
+            passRadius = 0;
+            maskReady = false;
+            return;
+        }
         const real = realRectFor(cellData, preview.address);
         if (!real)
             return;
         const u = Math.max(0, Math.min(0.999, (localX - preview.x) / Math.max(1, preview.width)));
         const v = Math.max(0, Math.min(0.999, (localY - preview.y) / Math.max(1, preview.height)));
-        passX = Math.round(real.x + u * real.width);
-        passY = Math.round(real.y + v * real.height);
+        const targetX = Math.round(real.x + u * real.width);
+        const targetY = Math.round(real.y + v * real.height);
         // A 12x12 cutout tolerates a few pixels of pointer movement between the
         // last hover update and the forwarded press.
+        const changed = preview.address !== hoverAddr || Math.abs(passX - targetX) > passRadius || Math.abs(passY - targetY) > passRadius;
+        passX = targetX;
+        passY = targetY;
         passRadius = 6;
-        if (preview.address !== hoverAddr) {
-            hoverAddr = preview.address;
-            LayoutState.raiseOverviewApp(Hypr.activeWsId, preview.address);
+        hoverAddr = preview.address;
+        if (changed) {
+            maskReady = false;
+            armTimer.restart();
         }
+    }
+
+    function moveAppTo(addr: string, x: int, y: int): void {
+        if (!addr)
+            return;
+        if (Hypr.usingLua)
+            Hypr.dispatch('hl.dsp.window.move({ window = "address:' + addr + '", x = ' + x + ', y = ' + y + ' })');
+        else
+            Hypr.dispatch('movewindowpixel exact ' + x + ' ' + y + ',address:' + addr);
+    }
+
+    function restoreMovedApp(): void {
+        if (!moveActive)
+            return;
+        const addr = moveAddr;
+        moveActive = false;
+        moveAddr = "";
+        moveAppTo(addr, restoreX, restoreY);
+    }
+
+    function startClick(): void {
+        if (!injecting)
+            return;
+        injectProc.command = ["sh", "-c", injectionCommand()];
+        injectProc.running = true;
+    }
+
+    /**
+     * Click-through by moving the app, not the pointer.
+     *
+     * The cursor stays exactly where the user left it. The real app is shifted
+     * so the clicked local point in the preview is under the stationary cursor;
+     * a 12x12 input cutout is then opened at the cursor, the click is injected
+     * there, and the app is shifted back. This avoids both the visible cursor
+     * warp and runtime cursor hiding.
+     */
+    function beginMoveInjection(preview: var, real: var, sourceX: int, sourceY: int, targetX: int, targetY: int, button: string): void {
+        // Restore to the layout rect, not to toplevel.lastIpcObject.at. The IPC
+        // object can lag one move behind after a previous click, which made the
+        // next injection start from the old off-screen coordinate and left the
+        // app parked there.
+        const oldX = Math.round(real.x);
+        const oldY = Math.round(real.y);
+
+        injectAddr = preview.address;
+        injectButton = button || "left";
+        clickX = sourceX;
+        clickY = sourceY;
+        maskReady = false;
+        passRadius = 0;
+        moveAddr = preview.address;
+        restoreX = oldX;
+        restoreY = oldY;
+        moveActive = true;
+        previewsFrozen = true;
+        injecting = true;
+        keyboardToApp = true;
+
+        // Raise first, then park the clicked local point under the cursor. The
+        // app stays hidden behind the still-full-screen overview input mask, so
+        // no other window can take pointer focus while it moves.
+        LayoutState.raiseOverviewApp(Hypr.activeWsId, preview.address);
+        moveAppTo(moveAddr, oldX + (sourceX - targetX), oldY + (sourceY - targetY));
+        moveTimer.interval = 20;
+        moveTimer.restart();
     }
 
     /**
@@ -136,8 +233,8 @@ Scope {
      *
      * cellScreenX/Y is the cell origin in monitor coordinates, localX/Y is the
      * pointer position inside the cell. The preview rect is mapped onto the
-     * full-size app rect, the app is raised, then the cursor is warped to the
-     * mapped point for the click and warped back afterwards.
+     * full-size app rect. The old path raises the app and warps the cursor to
+     * the mapped point; the preferred path moves the app instead.
      */
     function interactCell(cellData: var, cellScreenX: real, cellScreenY: real, localX: real, localY: real, button: string): void {
         if (!plan || !cellData || injecting)
@@ -156,35 +253,60 @@ Scope {
         const sourceX = Math.round(cellScreenX + localX);
         const sourceY = Math.round(cellScreenY + localY);
 
-        const armed = hoverAddr === preview.address && passRadius > 0 && Math.abs(passX - targetX) <= passRadius && Math.abs(passY - targetY) <= passRadius;
+        if (useWindowMoveInjection) {
+            beginMoveInjection(preview, real, sourceX, sourceY, targetX, targetY, button);
+            return;
+        }
+
+        const coversTarget = hoverAddr === preview.address && passRadius > 0 && Math.abs(passX - targetX) <= passRadius && Math.abs(passY - targetY) <= passRadius;
+        const armed = coversTarget && maskReady;
+        injectAddr = preview.address;
         injectButton = button || "left";
         injectDx = targetX - sourceX;
         injectDy = targetY - sourceY;
         passX = targetX;
         passY = targetY;
         passRadius = 6;
+        hoverAddr = preview.address;
+        if (!coversTarget) {
+            maskReady = false;
+            armTimer.restart();
+        }
         injecting = true;
 
         // Release the keyboard grab and raise the app; the forwarded click
         // focuses it natively without warping the cursor to its center.
         keyboardToApp = true;
-        if (!armed) {
-            hoverAddr = preview.address;
-            LayoutState.raiseOverviewApp(Hypr.activeWsId, preview.address);
-        }
-        // If hover already armed the cutout, only a frame is needed for the
-        // press to reach the app. Otherwise wait for the region/raise to apply.
-        injectTimer.interval = armed ? 16 : 55;
+        LayoutState.raiseOverviewApp(Hypr.activeWsId, preview.address);
+        // If the cutout is already applied, only a frame is needed. Otherwise
+        // wait for the input region/raise to reach the compositor.
+        injectTimer.interval = armed ? 20 : 55;
         injectTimer.restart();
     }
 
     function clearInjection(): void {
-        injecting = false;
         hoverAddr = "";
+        injectAddr = "";
+        maskReady = false;
         passRadius = 0;
         injectTimer.stop();
-        // Do not kill an in-flight injection: it only takes a few milliseconds
-        // and stopping it halfway would leave the cursor warped into the app.
+        armTimer.stop();
+        moveTimer.stop();
+        maskTimer.stop();
+        if (useWindowMoveInjection) {
+            // If the click process is already running, let onExited finish the
+            // click and restore the app. Otherwise undo the parked position now.
+            if (moveActive && !injectProc.running)
+                restoreMovedApp();
+            if (!injectProc.running && !cleanupTimer.running) {
+                previewsFrozen = false;
+                injecting = false;
+            }
+            return;
+        }
+        injecting = false;
+        // Do not kill an in-flight warp: it only takes a few milliseconds and
+        // stopping it halfway would leave the cursor warped into the app.
     }
 
     function cursorVisibilityCommand(visible: bool): string {
@@ -193,21 +315,51 @@ Scope {
         return "hyprctl keyword cursor:invisible " + visible + " >/dev/null 2>&1";
     }
 
+    function raiseCommand(): string {
+        if (!injectAddr)
+            return "";
+        if (Hypr.usingLua)
+            return "hyprctl dispatch 'hl.dsp.window.alter_zorder({ window = \"address:" + injectAddr + "\", mode = \"top\" })' >/dev/null 2>&1";
+        return "hyprctl dispatch 'alterzorder top,address:" + injectAddr + "' >/dev/null 2>&1";
+    }
+
     function injectionCommand(): string {
         // Prefer wlrctl from PATH, then the per-user install location.
         const resolve = 'W="$(command -v wlrctl 2>/dev/null || echo "$HOME/.local/bin/wlrctl")"; ';
+        // Move-window path: the app is already parked under the stationary
+        // pointer and the cutout is already open, so only the click is needed.
+        if (useWindowMoveInjection) {
+            const raise = raiseCommand();
+            const raiseStep = raise ? raise + '; sleep 0.005; ' : '';
+            // A stationary cursor does not refresh pointer coordinates when the
+            // window moves underneath it. Nudge one pixel and back so the app
+            // receives the new local coordinates, then click. The net cursor
+            // movement is zero and is not perceptible.
+            const nudge = '"$W" pointer move 1 0; "$W" pointer move -1 0; sleep 0.01; ';
+            // Give the compositor a frame to deliver the press/release before
+            // the cleanup timer restores the app position.
+            return raiseStep + resolve + nudge + injectExtra + '; sleep 0.02';
+        }
         // The pointer is still at the preview cell (nothing focuses or warps it
         // before this runs), so a fixed offset is exact and avoids extra probes.
         const forward = '"$W" pointer move ' + injectDx + ' ' + injectDy + '; ';
         const action = injectExtra + '; ';
         const back = '"$W" pointer move ' + (-injectDx) + ' ' + (-injectDy);
+        // Raise the clicked app in the same serialized command, right before
+        // the warp. Waiting on hover alone is racy: a fast hover+click could
+        // reach the compositor before the raise and hit whichever app was on
+        // top, which looked like the click snapping to a random window.
+        const raise = raiseCommand();
+        const raiseStep = raise ? raise + '; sleep 0.005; ' : '';
         // Hide the hardware cursor for the few milliseconds it spends at the
         // mapped app coordinate, then always restore it (even on error).
         // With the Lua config the runtime keyword is rejected, so set the
-        // config through hl.config instead.
-        const hide = cursorVisibilityCommand(true) + '; ';
-        const show = cursorVisibilityCommand(false);
-        return 'trap "' + show + '" EXIT; ' + hide + resolve + forward + 'sleep 0.005; ' + action + 'sleep 0.005; ' + back;
+        // config through hl.config instead. This is disabled by default because
+        // repeated hl.config writes are unsafe on this host.
+        const hide = hideCursorDuringInjection ? cursorVisibilityCommand(true) + '; ' : '';
+        const show = hideCursorDuringInjection ? cursorVisibilityCommand(false) : '';
+        const trap = hideCursorDuringInjection ? 'trap "' + show + '" EXIT; ' : '';
+        return trap + raiseStep + hide + resolve + forward + 'sleep 0.005; ' + action + 'sleep 0.005; ' + back;
     }
 
     function activeCellIndex(): int {
@@ -272,16 +424,67 @@ Scope {
     }
 
     Timer {
+        id: armTimer
+
+        // Hover updates the cutout coordinates immediately, but the mask is
+        // only safe to click through once the compositor has applied it.
+        interval: 20
+        repeat: false
+        onTriggered: root.maskReady = true
+    }
+
+    Timer {
         id: injectTimer
 
         // Just enough time for the input-region cutout and the raise to apply.
         interval: 45
         repeat: false
+        onTriggered: root.startClick()
+    }
+
+    Timer {
+        id: moveTimer
+
+        // Let the compositor apply the app move while the overview mask is
+        // still fully opaque. Only then is it safe to open the cutout.
+        interval: 20
+        repeat: false
         onTriggered: {
-            if (!root.injecting)
+            if (!root.moveActive || !root.injecting)
                 return;
-            injectProc.command = ["sh", "-c", root.injectionCommand()];
-            injectProc.running = true;
+            root.passX = root.clickX;
+            root.passY = root.clickY;
+            root.passRadius = 6;
+            root.maskReady = false;
+            maskTimer.restart();
+        }
+    }
+
+    Timer {
+        id: maskTimer
+
+        // Wait for the layer input region to commit before injecting the click.
+        interval: 20
+        repeat: false
+        onTriggered: {
+            if (!root.moveActive || !root.injecting)
+                return;
+            root.maskReady = true;
+            root.startClick();
+        }
+    }
+
+    Timer {
+        id: cleanupTimer
+
+        // The click command sleeps briefly after sending the button events so
+        // the compositor can deliver them before the app is moved back.
+        interval: 16
+        repeat: false
+        onTriggered: {
+            root.restoreMovedApp();
+            root.previewsFrozen = false;
+            root.injecting = false;
         }
     }
 
@@ -289,10 +492,26 @@ Scope {
         id: injectProc
 
         onExited: (exitCode, exitStatus) => {
-            root.injecting = false;
-            // Keep the cutout armed at the last target so repeated clicks in the
-            // same spot stay on the fast path. It is cleared on pointer exit or
-            // when the overview deactivates.
+            if (root.useWindowMoveInjection) {
+                // Close the cutout immediately, then restore the app after a
+                // frame. onExited runs for failures too, so a missing wlrctl or
+                // a segfault cannot leave the app parked off-screen.
+                root.passRadius = 0;
+                root.maskReady = false;
+                if (root.moveActive)
+                    cleanupTimer.restart();
+                else {
+                    root.previewsFrozen = false;
+                    root.injecting = false;
+                }
+            } else {
+                root.injecting = false;
+                // Keep the cutout armed at the last target so repeated clicks in
+                // the same spot stay on the fast path. It is cleared on pointer
+                // exit or when the overview deactivates.
+                if (root.overviewActive && root.passRadius > 0)
+                    root.maskReady = true;
+            }
             if (exitCode !== 0 && root.overviewActive && !root.warnedMissingWlrctl) {
                 root.warnedMissingWlrctl = true;
                 Toaster.toast("Overview Interaction", "Click-through needs wlrctl. Install it or place it in ~/.local/bin.", "error");
@@ -444,7 +663,7 @@ Scope {
                                 ScreencopyView {
                                     anchors.fill: parent
                                     captureSource: root.toplevelFor(preview.modelData.address)?.wayland ?? null // qmllint disable unresolved-type
-                                    live: true
+                                    live: !root.previewsFrozen
                                     constraintSize.width: preview.width
                                     constraintSize.height: preview.height
                                 }
@@ -576,6 +795,7 @@ Scope {
                             onExited: {
                                 if (!root.injecting) {
                                     root.hoverAddr = "";
+                                    root.maskReady = false;
                                     root.passRadius = 0;
                                 }
                             }

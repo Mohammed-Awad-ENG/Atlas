@@ -588,9 +588,10 @@ Singleton {
         // Raise only. do not focus here: Hyprland's focus dispatcher warps the
         // real cursor to the window center, which the user sees as a snap. The
         // forwarded click itself focuses the window natively.
-        if (Hypr.usingLua) {
+        if (Hypr.usingLua)
             Hypr.dispatch('hl.dsp.window.alter_zorder({ window = "address:' + addr + '", mode = "top" })');
-        }
+        else
+            Hypr.dispatch('alterzorder top,address:' + addr);
     }
 
     /**
@@ -625,7 +626,16 @@ Singleton {
         if (interacted && layout.coords && layout.coords[interacted]) {
             layout.activeAddr = interacted;
         }
-        setCustomPreset(wsId, layout.lastCustomPreset || "full");
+        // The app is already focused natively when the user clicked its preview,
+        // and opening the overview never changed focus when they did not. Do not
+        // run the focus dispatcher here: Hyprland warps the cursor to the window
+        // center on focus, which is the visible snap at the end of the overview.
+        _suppressFocusOnce = true;
+        try {
+            setCustomPreset(wsId, layout.lastCustomPreset || "full");
+        } finally {
+            _suppressFocusOnce = false;
+        }
     }
 
     /**
@@ -810,6 +820,9 @@ Singleton {
     }
 
     property bool isApplying: false
+    // Set while closing the overview so the immediate reapply does not run the
+    // focus dispatcher, which warps the cursor to the active window's center.
+    property bool _suppressFocusOnce: false
     property string _pendingOverviewFocusAddr: ""
 
     // Last app the user clicked/interacted with inside the 2x2 overview.
@@ -846,9 +859,10 @@ Singleton {
                     fMap[w.lastIpcObject.address] = !!w.lastIpcObject.floating;
                 }
             }
+            var focusActive = !root._suppressFocusOnce && !(layout.mode === "custom" && layout.customPreset === "overview");
             Engine.applySpatial(rects, layout.activeAddr, fMap, Hypr.usingLua, function(cmd) {
                 Hypr.dispatch(cmd);
-            });
+            }, focusActive);
         } finally {
             isApplying = false;
         }

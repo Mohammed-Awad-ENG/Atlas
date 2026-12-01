@@ -74,7 +74,7 @@ function unfloatCommands(address, isFloating, usingLua) {
  * Apply a set of spatial rects calculated by SpatialCanvas.js.
  * All windows are positioned relative to the camera, and activeAddr is focused.
  */
-function applySpatial(rects, activeAddr, floatingMap, usingLua, dispatchFn) {
+function applySpatial(rects, activeAddr, floatingMap, usingLua, dispatchFn, focusActive) {
     if (!rects || !rects.length) return;
     var cmds = [];
     var fMap = floatingMap || {};
@@ -86,8 +86,11 @@ function applySpatial(rects, activeAddr, floatingMap, usingLua, dispatchFn) {
         cmds = cmds.concat(windowCommands(r.address, r, isFloating, usingLua));
     }
 
-    // Ensure active window remains focused at the end and brought to top
-    if (activeAddr) {
+    // Ensure active window remains focused at the end and brought to top.
+    // The overview deliberately freezes the active address while the user
+    // interacts with other previews, so focusing it would undo the raise that
+    // targets the click and warp the cursor to the wrong window.
+    if (activeAddr && focusActive !== false) {
         if (usingLua) {
             cmds.push('hl.dsp.focus({ window = "address:' + activeAddr + '" })');
             cmds.push('hl.dsp.window.alter_zorder({ window = "address:' + activeAddr + '", mode = "top" })');
