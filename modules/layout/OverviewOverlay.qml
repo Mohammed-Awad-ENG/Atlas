@@ -799,7 +799,9 @@ Scope {
                                     root.passRadius = 0;
                                 }
                             }
-                            onPressed: mouse => {
+                            onReleased: mouse => {
+                                if (!mouse.containsMouse)
+                                    return;
                                 root.selectedIndex = cell.index;
                                 const button = mouse.button === Qt.RightButton ? "right" : (mouse.button === Qt.MiddleButton ? "middle" : "left");
                                 root.interactCell(cell.modelData, cell.x, cell.y, mouse.x, mouse.y, button);
