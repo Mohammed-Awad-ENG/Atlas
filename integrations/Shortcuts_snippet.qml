@@ -7,6 +7,26 @@
 
 import "./layout"
 
+// ── SUPER Hold Peek ─────────────────────────────────────────────────────────
+// The launcher shortcut must also be patched so it closes the peek instead of
+// toggling the launcher while layoutMapPeekActive is true. See
+// integrations/Shortcuts_launcher_snippet.qml.
+
+property bool layoutMapPeekActive
+
+function openLayoutMapPeek(): void {
+    const comps = ShellState.componentsForActive();
+    const popouts = comps?.bar?.popouts;
+    if (!popouts)
+        return;
+    root.layoutMapPeekActive = true;
+    popouts.layoutMapPeek = true;
+    popouts.currentName = "layoutmap";
+    if (!popouts.currentCenter || popouts.currentCenter < 50)
+        popouts.currentCenter = (comps.bar?.height ?? 900) * 0.45;
+    popouts.hasCurrent = true;
+}
+
 // ── Custom Shortcuts ────────────────────────────────────────────────────────
 
 CustomShortcut {
@@ -26,12 +46,35 @@ CustomShortcut {
             if (popouts.hasCurrent && popouts.currentName === "layoutmap") {
                 popouts.hasCurrent = false;
             } else {
+                popouts.layoutMapPeek = false;
                 popouts.currentName = "layoutmap";
                 if (!popouts.currentCenter || popouts.currentCenter < 50) {
                     popouts.currentCenter = (comps.bar?.height ?? 900) * 0.45;
                 }
                 popouts.hasCurrent = true;
             }
+        }
+    }
+}
+
+CustomShortcut {
+    name: "layoutMapPeek"
+    description: "Peek at the 2D visual layout map while SUPER is held"
+    onPressed: root.openLayoutMapPeek()
+}
+
+CustomShortcut {
+    name: "layoutMapPeekClose"
+    description: "Close the layout map peek"
+    onPressed: {
+        if (root.layoutMapPeekActive) {
+            const comps = ShellState.componentsForActive();
+            const popouts = comps?.bar?.popouts;
+            if (popouts) {
+                popouts.hasCurrent = false;
+                popouts.layoutMapPeek = false;
+            }
+            root.layoutMapPeekActive = false;
         }
     }
 }

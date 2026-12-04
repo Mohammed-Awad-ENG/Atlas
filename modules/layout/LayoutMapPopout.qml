@@ -36,6 +36,7 @@ Item {
         id: root
 
     required property var popouts
+    property bool minimal: false
 
     readonly property int wsId: Hypr.activeWsId
     readonly property string mode: LayoutState.activeMode
@@ -103,6 +104,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             spacing: Tokens.spacing.small
+            visible: !root.minimal
 
             MaterialIcon {
                 text: root.mode === "paper" ? "view_column" : (root.mode === "custom" ? "hub" : "layers")
@@ -500,7 +502,7 @@ Item {
             // Empty state label
             StyledText {
                 anchors.centerIn: parent
-                visible: root.windows.length === 0
+                visible: !root.minimal && root.windows.length === 0
                 text: "No windows on Workspace " + root.wsId
                 color: Colours.palette.m3outlineVariant
                 font: Tokens.font.body.small
@@ -512,6 +514,7 @@ Item {
         RowLayout {
             Layout.alignment: Qt.AlignHCenter
             spacing: Tokens.spacing.small
+            visible: !root.minimal
 
             Repeater {
                 model: [
@@ -536,8 +539,8 @@ Item {
         Loader {
             Layout.fillWidth: true
             active: root.mode === "paper" || root.mode === "columns"
-            opacity: active ? 1 : 0
-            visible: active
+            opacity: active && !root.minimal ? 1 : 0
+            visible: active && !root.minimal
 
             Behavior on opacity { Anim { type: Anim.DefaultEffects } }
 
@@ -550,8 +553,8 @@ Item {
         Loader {
             Layout.fillWidth: true
             active: root.mode === "custom"
-            opacity: active ? 1 : 0
-            visible: active
+            opacity: active && !root.minimal ? 1 : 0
+            visible: active && !root.minimal
 
             Behavior on opacity { Anim { type: Anim.DefaultEffects } }
 
@@ -564,8 +567,8 @@ Item {
         Loader {
             Layout.fillWidth: true
             active: (root.mode === "float" || root.mode === "freeform") && root.windows.length > 0
-            opacity: active ? 1 : 0
-            visible: active
+            opacity: active && !root.minimal ? 1 : 0
+            visible: active && !root.minimal
 
             Behavior on opacity { Anim { type: Anim.DefaultEffects } }
 

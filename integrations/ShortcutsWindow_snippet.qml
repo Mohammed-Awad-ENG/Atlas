@@ -17,6 +17,13 @@
         icon: "hub"
     },
     {
+        name: Tr.tr("Hold SUPER to Peek Layout Map"),
+        keys: "SUPER (hold, release to close)",
+        desc: Tr.tr("Show only the 2D app tree in the top left while SUPER is held"),
+        category: "Spatial",
+        icon: "visibility"
+    },
+    {
         name: Tr.tr("Cycle Layout Mode"),
         keys: "SUPER + G / SUPER + ALT + G",
         desc: Tr.tr("Cycle workspace between Columns (scroll strip), Custom 2D Canvas, and Freeform"),

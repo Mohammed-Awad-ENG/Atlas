@@ -12,5 +12,6 @@ Popout {
         name: "layoutmap"
     sourceComponent: LayoutMapPopout {
         popouts: root.popouts
+        minimal: root.popouts.layoutMapPeek
     }
 }

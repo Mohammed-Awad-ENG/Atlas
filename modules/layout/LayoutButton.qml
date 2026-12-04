@@ -69,6 +69,7 @@ Item {
         onEntered: {
             const popouts = root.bar?.popouts;
             if (popouts) {
+                popouts.layoutMapPeek = false;
                 popouts.currentName = "layoutmap";
                 popouts.currentCenter = Qt.binding(() => root.mapToItem(root.bar, 0, root.implicitHeight / 2).y);
                 popouts.hasCurrent = true;
@@ -82,7 +83,9 @@ Item {
                 const popouts = root.bar.popouts;
                 if (popouts.hasCurrent && popouts.currentName === "layoutmap") {
                     popouts.hasCurrent = false;
+                    popouts.layoutMapPeek = false;
                 } else {
+                    popouts.layoutMapPeek = false;
                     popouts.currentName = "layoutmap";
                     popouts.currentCenter = Qt.binding(() => root.mapToItem(root.bar, 0, root.implicitHeight / 2).y);
                     popouts.hasCurrent = true;

@@ -56,3 +56,53 @@ hl.bind(mainMod .. " + ALT + bracketleft",  hl.dsp.global("caelestia:layoutPaper
 -- Reset Layout
 hl.bind(mainMod .. " + ALT + BackSpace",   hl.dsp.global("caelestia:layoutReset"))
 hl.bind(mainMod .. " + ALT + backspace",   hl.dsp.global("caelestia:layoutReset"))
+
+-- ============================================================================
+-- SUPER Hold Peek — compact layout tree in the top left
+-- ============================================================================
+-- Hold SUPER for 200ms to open a minimal layout map showing only the app tree.
+-- Release SUPER to close it; a quick tap toggles the launcher instead.
+--
+-- Remove any existing SUPER-only launcher binds first (for example
+-- `hl.bind("SUPER + SUPER_L", ..., { release = true })`), otherwise the
+-- launcher will also fire when SUPER is released after a peek.
+local _atlasPeekDelay = 200 -- ms; lower this to open faster
+local _atlasSuperKeys = { [133] = true, [134] = true } -- SUPER_L / SUPER_R
+local _atlasPeekTimer = nil
+local _atlasPeekOpened = false
+
+local function _atlasCancelPeek()
+    if _atlasPeekTimer then
+        _atlasPeekTimer:set_enabled(false)
+        _atlasPeekTimer = nil
+    end
+end
+
+hl.on("input.keyboard.key", function(keycode, _, state)
+    if state == 1 then
+        if _atlasSuperKeys[keycode] then
+            _atlasCancelPeek()
+            _atlasPeekOpened = false
+            _atlasPeekTimer = hl.timer(function()
+                _atlasPeekTimer = nil
+                -- Guard against the release event racing the timer firing.
+                if hl.is_key_down(133) or hl.is_key_down(134) then
+                    _atlasPeekOpened = true
+                    hl.dispatch(hl.dsp.global("caelestia:layoutMapPeek"))
+                end
+            end, { timeout = _atlasPeekDelay, type = "oneshot" })
+        else
+            -- Another key means this is a SUPER+key combo; don't open the peek.
+            _atlasCancelPeek()
+        end
+    elseif _atlasSuperKeys[keycode] then
+        local _wasPending = _atlasPeekTimer ~= nil
+        _atlasCancelPeek()
+        if _atlasPeekOpened then
+            _atlasPeekOpened = false
+            hl.dispatch(hl.dsp.global("caelestia:layoutMapPeekClose"))
+        elseif _wasPending then
+            hl.dispatch(hl.dsp.global("caelestia:launcher"))
+        end
+    end
+end)
