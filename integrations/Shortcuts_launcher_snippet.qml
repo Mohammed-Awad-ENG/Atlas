@@ -17,8 +17,11 @@ CustomShortcut {
             const comps = ShellState.componentsForActive();
             const popouts = comps?.bar?.popouts;
             if (popouts) {
-                popouts.hasCurrent = false;
                 popouts.layoutMapPeek = false;
+                // Only close the popout if the layout map is still showing.
+                // SUPER+letter combos may have replaced it with another popout.
+                if (popouts.currentName === "layoutmap")
+                    popouts.hasCurrent = false;
             }
             root.layoutMapPeekActive = false;
         } else if (!root.hasFullscreen) {
